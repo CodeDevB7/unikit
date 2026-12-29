@@ -2154,7 +2154,15 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             mw_off.connect("clicked", lambda _b: self._toggle_waydroid_multi_window(False))
             apk_btn = _make_button(_("Install APK..."), suggested=True)
             apk_btn.connect("clicked", lambda _b: self._install_waydroid_apk())
-            wd_ctrl.add(_make_button_box([mw_on, mw_off, apk_btn]))
+            storage_btn = _make_button(_("Open Storage Folder"))
+            storage_btn.set_tooltip_text(
+                _(
+                    "Open Waydroid Android internal storage (~/.local/share/waydroid/data/media/0) "
+                    "in Files to transfer files easily"
+                )
+            )
+            storage_btn.connect("clicked", lambda _b: self._open_waydroid_storage())
+            wd_ctrl.add(_make_button_box([mw_on, mw_off, apk_btn, storage_btn]))
             wd_page.add(wd_ctrl)
 
             wd_gpu = Adw.PreferencesGroup(
@@ -2503,6 +2511,89 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 )
 
             file_dialog.open(self, None, _on_picked)
+
+        def _open_waydroid_storage(self) -> None:
+            info = self.controller.inspect_waydroid_storage()
+            state = info["state"]
+            storage_path = info["storage_path"]
+
+            if state == "accessible":
+                try:
+                    opened = self.controller.open_waydroid_storage()
+                    self._show_toast(_("Opened Waydroid storage folder: {}").format(opened))
+                except OSError as exc:
+                    self._show_alert(_("Open Waydroid Storage"), str(exc))
+                return
+
+            if state == "permission-denied":
+                dry_run = self._is_dry_run()
+
+                def _run_grant() -> None:
+                    def _after_grant(events: list[ProgressEvent]) -> None:
+                        self._report_job_result(
+                            events,
+                            _("Waydroid storage access updated."),
+                            show_dialog=True,
+                        )
+                        detail_ev = next((ev for ev in reversed(events) if ev.payload), None)
+                        payload = detail_ev.payload if detail_ev else {}
+                        if payload.get("ok") is True and not payload.get("dry_run"):
+                            try:
+                                opened = self.controller.open_waydroid_storage()
+                                self._show_toast(
+                                    _("Opened Waydroid storage folder: {}").format(opened)
+                                )
+                            except OSError as exc:
+                                self._show_alert(_("Open Waydroid Storage"), str(exc))
+
+                    self._start_worker(
+                        lambda token, emit: self.controller.grant_waydroid_storage_access(
+                            dry_run=dry_run, token=token, on_event=emit
+                        ),
+                        _after_grant,
+                        status_text=(
+                            _("Previewing Waydroid storage ACL access...")
+                            if dry_run
+                            else _("Granting safe POSIX ACL access to Waydroid internal storage...")
+                        ),
+                        cancellable=dry_run,
+                    )
+
+                self._confirm_dialog(
+                    _("Grant Access to Waydroid Internal Storage"),
+                    _(
+                        "Waydroid's Android internal storage ({}) is currently owned by "
+                        "Android's media user (UID 1023), so Files cannot open it yet.\n\n"
+                        "Grant safe POSIX ACL access for your user (preserves Android ownership, "
+                        "no chmod 777) and open it now?"
+                    ).format(storage_path),
+                    _run_grant,
+                    confirm_label=_("Grant Access"),
+                )
+                return
+
+            if state == "uninitialized":
+                self._show_alert(
+                    _("Waydroid Storage Not Initialized Yet"),
+                    _(
+                        "Android internal storage ({}) has not been created yet.\n\n"
+                        "Start Waydroid at least once to initialize /sdcard. "
+                        "Opening ~/.local/share/waydroid for now."
+                    ).format(storage_path),
+                )
+                try:
+                    self.controller.open_waydroid_storage(use_fallback=True)
+                except OSError as exc:
+                    self._show_alert(_("Open Waydroid Storage"), str(exc))
+                return
+
+            self._show_alert(
+                _("Waydroid Storage Not Found"),
+                _(
+                    "No Waydroid user folder (~/.local/share/waydroid) was found yet.\n\n"
+                    "Install, initialize, and start Waydroid at least once first."
+                ),
+            )
 
         def _setup_waydroid(self) -> None:
             variant = _combo_value(self.wd_variant_combo, self._wd_variant_vals, "gapps")
@@ -2961,38 +3052,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 title=_esc(_("Enable opt-in browser cache cleaning by default")),
             )
             self.set_browser_clean.set_active(cfg.enable_browser_cache_clean)
-            self.set_persist_battery = Adw.SwitchRow(
-                title=_esc(_("Persist Lenovo battery charging mode across reboots")),
-            )
-            self.set_persist_battery.set_active(cfg.persist_battery_charging_mode)
-            self.set_perf_combo, self._set_perf_vals = _make_combo_row(
-                _("Preferred Power Profile"),
-                [
-                    ("None (system default)", ""),
-                    ("Power Saver (low-power)", "low-power"),
-                    ("Balanced", "balanced"),
-                    ("Performance", "performance"),
-                ],
-            )
-            _set_combo_value(
-                self.set_perf_combo,
-                self._set_perf_vals,
-                cfg.preferred_performance_profile or "",
-            )
-            self.set_charge_combo, self._set_charge_vals = _make_combo_row(
-                _("Preferred Battery Charging Mode"),
-                [
-                    ("None (system default)", ""),
-                    ("Normal", "normal"),
-                    ("Conservation (~60%)", "conservation"),
-                    ("Rapid", "rapid"),
-                ],
-            )
-            _set_combo_value(
-                self.set_charge_combo,
-                self._set_charge_vals,
-                cfg.preferred_charging_mode or "",
-            )
             self.set_output_combo, self._set_output_vals = _make_combo_row(
                 _("Default CLI Output Format"),
                 [("Text (human-readable)", "text"), ("JSON", "json")],
@@ -3009,9 +3068,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
             group.add(self.set_dry_run)
             group.add(self.set_browser_clean)
-            group.add(self.set_persist_battery)
-            group.add(self.set_perf_combo)
-            group.add(self.set_charge_combo)
             group.add(self.set_output_combo)
             group.add(self.set_backup_dir)
             save_btn = _make_button(_("Save Preferences"), suggested=True)
@@ -3022,8 +3078,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
         def _save_settings(self) -> None:
             current = self.controller.get_config()
-            perf_val = _combo_value(self.set_perf_combo, self._set_perf_vals, "") or None
-            charge_val = _combo_value(self.set_charge_combo, self._set_charge_vals, "") or None
             fmt_raw = _combo_value(self.set_output_combo, self._set_output_vals, "text")
             backup_dir = self.set_backup_dir.get_text().strip() or None
             new_cfg = UniKitConfig(
@@ -3031,12 +3085,12 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 trash_first_deep_clean=current.trash_first_deep_clean,
                 enable_browser_cache_clean=self.set_browser_clean.get_active(),
                 auto_backup_before_major_ops=current.auto_backup_before_major_ops,
-                persist_battery_charging_mode=self.set_persist_battery.get_active(),
+                persist_battery_charging_mode=current.persist_battery_charging_mode,
                 default_dry_run=self.set_dry_run.get_active(),
                 audit_log_retention_limit=current.audit_log_retention_limit,
                 default_output_format=OutputFormat(fmt_raw),
-                preferred_charging_mode=charge_val,
-                preferred_performance_profile=perf_val,
+                preferred_charging_mode=current.preferred_charging_mode,
+                preferred_performance_profile=current.preferred_performance_profile,
                 custom_backup_dir=backup_dir,
             )
             self._start_worker(

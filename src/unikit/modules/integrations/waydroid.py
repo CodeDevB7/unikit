@@ -424,6 +424,7 @@ class WaydroidManager:
         waydroid_root: Path = Path("/var/lib/waydroid"),
         cpuinfo_path: Path = Path("/proc/cpuinfo"),
         dri_by_path_dir: Path = Path("/dev/dri/by-path"),
+        home_dir: Path | None = None,
     ) -> None:
         self.engine = engine or UniKitEngine()
         self._runner: CommandRunner = runner or AsyncSubprocessRunner()
@@ -438,6 +439,156 @@ class WaydroidManager:
         self._waydroid_root = waydroid_root
         self._cpuinfo_path = cpuinfo_path
         self._dri_by_path_dir = dri_by_path_dir
+        self._home_dir = home_dir if home_dir is not None else Path.home()
+
+    @property
+    def storage_dir(self) -> Path:
+        """Return the host path to Waydroid Android internal storage (/sdcard)."""
+        return self._home_dir / ".local" / "share" / "waydroid" / "data" / "media" / "0"
+
+    @property
+    def user_data_root(self) -> Path:
+        """Return the host Waydroid user data directory (~/.local/share/waydroid)."""
+        return self._home_dir / ".local" / "share" / "waydroid"
+
+    def inspect_storage_access(self) -> dict[str, Any]:
+        """Inspect whether Android internal storage exists and is accessible by this user."""
+        storage = self.storage_dir
+        media_parent = storage.parent
+        user_root = self.user_data_root
+        if not user_root.is_dir():
+            return {
+                "state": "missing-root",
+                "storage_path": str(storage),
+                "fallback_path": None,
+                "accessible": False,
+            }
+        # Note: if data/media is owned by 1023:1023 mode 0770, storage.is_dir() raises
+        # PermissionError (or os.access returns False on media_parent).
+        try:
+            exists = storage.is_dir()
+        except PermissionError:
+            return {
+                "state": "permission-denied",
+                "storage_path": str(storage),
+                "fallback_path": str(user_root),
+                "accessible": False,
+            }
+        if not exists:
+            if media_parent.exists() and not os.access(media_parent, os.R_OK | os.X_OK):
+                return {
+                    "state": "permission-denied",
+                    "storage_path": str(storage),
+                    "fallback_path": str(user_root),
+                    "accessible": False,
+                }
+            return {
+                "state": "uninitialized",
+                "storage_path": str(storage),
+                "fallback_path": str(user_root),
+                "accessible": False,
+            }
+        can_access = os.access(storage, os.R_OK | os.W_OK | os.X_OK)
+        if not can_access:
+            return {
+                "state": "permission-denied",
+                "storage_path": str(storage),
+                "fallback_path": str(user_root),
+                "accessible": False,
+            }
+        return {
+            "state": "accessible",
+            "storage_path": str(storage),
+            "fallback_path": str(user_root),
+            "accessible": True,
+        }
+
+    def open_storage_folder(self, *, use_fallback: bool = False) -> Path:
+        """Open Waydroid internal storage (or user root fallback) in Files."""
+        info = self.inspect_storage_access()
+        if info["accessible"]:
+            target = Path(info["storage_path"])
+        elif use_fallback and info["fallback_path"]:
+            target = Path(info["fallback_path"])
+        elif info["state"] == "permission-denied":
+            raise PermissionError(
+                f"Access denied to Waydroid internal storage ({info['storage_path']}). "
+                "Grant safe POSIX ACL access first."
+            )
+        else:
+            raise FileNotFoundError(
+                f"Waydroid internal storage ({info['storage_path']}) does not exist yet. "
+                "Start Waydroid at least once to initialize Android storage."
+            )
+
+        opener = self._runner.which("xdg-open") or self._runner.which("nautilus")
+        if opener is None:
+            raise FileNotFoundError("Neither 'xdg-open' nor 'nautilus' was found on PATH.")
+        self._spawn([opener, str(target)])
+        return target
+
+    def grant_storage_access_job(
+        self,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Grant safe POSIX ACL access on ~/.local/share/waydroid/data/media/0 via daemon."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if effective_dry_run:
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message=(
+                        f"Dry run: would grant safe POSIX ACL access on '{self.storage_dir}' "
+                        "so your file manager can browse/copy files without changing Android "
+                        "UID 1023 ownership."
+                    ),
+                    percent=95.0,
+                    payload={
+                        "action": "waydroid-grant-storage-access",
+                        "storage_path": str(self.storage_dir),
+                        "ok": True,
+                        "dry_run": True,
+                    },
+                )
+                return
+
+            yield ProgressEvent(
+                job_id=job_id,
+                message=(
+                    "Granting safe file manager access to Waydroid internal storage "
+                    "(enter administrator password if prompted)..."
+                ),
+                percent=None,
+            )
+            response = await self._call_daemon_repair(
+                "waydroid-grant-storage-access", dry_run=False, token=cancel_token
+            )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=response.message,
+                percent=95.0,
+                payload={
+                    "action": "waydroid-grant-storage-access",
+                    "storage_path": str(self.storage_dir),
+                    "ok": response.ok,
+                    "dry_run": False,
+                    "details": response.details,
+                },
+            )
+
+        return self.engine.run_job(
+            action="waydroid.grant_storage",
+            target=str(self.storage_dir),
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
 
     @property
     def is_wayland(self) -> bool:

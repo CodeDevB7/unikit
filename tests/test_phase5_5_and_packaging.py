@@ -600,6 +600,50 @@ def test_waydroid_gpu_detection_and_status_hybrid_and_nvidia_only(tmp_path: Path
         mgr.set_gpu_mode_job("invalid-gpu", dry_run=True)
 
 
+def test_waydroid_storage_inspect_open_and_grant_cli(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify Waydroid internal storage inspection, open-storage spawn, and grant-storage dry-run."""
+    fake_home = tmp_path / "vmuser"
+    storage_dir = fake_home / ".local" / "share" / "waydroid" / "data" / "media" / "0"
+    storage_dir.mkdir(parents=True)
+
+    spawned: list[list[str]] = []
+    engine, _ = _make_engine(tmp_path)
+    runner = _FakeRunner(binaries={"waydroid", "xdg-open", "ufw"})
+    wd_mgr = WaydroidManager(
+        engine=engine,
+        runner=runner,
+        session_type="wayland",
+        home_dir=fake_home,
+        spawn_fn=lambda argv: spawned.append(list(argv)),
+    )
+    info = wd_mgr.inspect_storage_access()
+    assert info["state"] == "accessible"
+    assert info["accessible"] is True
+
+    services = CliServices(
+        engine=engine,
+        apps=AppManager(engine=engine, runner=runner, home_dir=fake_home),
+        cleaner=SafeCleaner(engine=engine, runner=runner, cache_dir=tmp_path),
+        doctor=SystemDoctor(engine=engine, runner=runner, lock_paths=()),
+        waydroid=wd_mgr,
+    )
+    assert run_cli(["integrations", "waydroid", "open-storage", "--json"], services=services) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == str(storage_dir)
+    assert spawned == [["/usr/bin/xdg-open", str(storage_dir)]]
+
+    assert (
+        run_cli(
+            ["integrations", "waydroid", "grant-storage", "--dry-run", "--json"],
+            services=services,
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+
 # --- E. Phase 6: Debian Packaging, CI Workflow & VM Checklist Validation ---
 
 

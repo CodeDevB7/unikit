@@ -1310,5 +1310,31 @@ def test_daemon_wifi_reset_bluetooth_restart_and_nvidia_sleep(tmp_path: Path) ->
     )
 
 
+def test_waydroid_grant_storage_access_daemon_handler(tmp_path: Path) -> None:
+    """Verify safe POSIX ACL grant on ~/.local/share/waydroid/data/media/0 via daemon."""
+    fake_home = tmp_path / "home" / "vmuser"
+    storage_dir = fake_home / ".local" / "share" / "waydroid" / "data" / "media" / "0"
+    storage_dir.mkdir(parents=True)
+
+    runner = _FakeDaemonRunner(available={"setfacl"})
+    handlers = build_default_daemon_handlers(
+        runner=runner,
+        caller_username="vmuser",
+        caller_home_dir=fake_home,
+    )
+    assert handlers.run_system_repair is not None
+
+    dry_res = asyncio.run(handlers.run_system_repair("waydroid-grant-storage-access", True))
+    assert dry_res.ok is True and dry_res.dry_run is True
+    assert str(storage_dir) in dry_res.message
+
+    live_res = asyncio.run(handlers.run_system_repair("waydroid-grant-storage-access", False))
+    assert live_res.ok is True
+    cmds = [argv for argv, _ in runner.calls]
+    assert ("/usr/bin/setfacl", "-m", "u:vmuser:rx", "--", str(storage_dir.parent)) in cmds
+    assert ("/usr/bin/setfacl", "-R", "-m", "u:vmuser:rwx", "--", str(storage_dir)) in cmds
+    assert ("/usr/bin/setfacl", "-R", "-d", "-m", "u:vmuser:rwx", "--", str(storage_dir)) in cmds
+
+
 
 

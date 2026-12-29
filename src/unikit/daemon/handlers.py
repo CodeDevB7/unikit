@@ -829,6 +829,7 @@ def build_default_daemon_handlers(
     os_release_path: Path = Path("/etc/os-release"),
     waydroid_arm_specs: Mapping[str, Mapping[str, Any]] | None = None,
     dri_by_path_dir: Path = Path("/dev/dri/by-path"),
+    caller_home_dir: Path | None = None,
 ) -> DaemonActionHandlers:
     """Create the default production DaemonActionHandlers with injectable test boundaries."""
     cmd: DaemonCommandRunner = runner or _AptLockAwareRunner()
@@ -2870,6 +2871,135 @@ def build_default_daemon_handlers(
                     f"Configured Waydroid GPU mode '{mode}' ({selected_gpu_desc}) and "
                     "regenerated container config. Start or restart your Waydroid session to "
                     "apply the GPU change."
+                ),
+                dry_run=False,
+                details=details,
+            )
+
+        if action == "waydroid-grant-storage-access":
+            import pwd
+
+            target_user = (
+                caller_username if caller_username is not None else CURRENT_CALLER_USER.get()
+            )
+            if not target_user or not _POSIX_USERNAME_RE.match(target_user) or target_user == "root":
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=(
+                        "Could not identify the calling desktop user automatically to grant "
+                        "Waydroid storage ACL access."
+                    ),
+                    dry_run=is_dry,
+                    details={"repair_action": action},
+                )
+            if caller_home_dir is not None:
+                user_home = caller_home_dir
+            else:
+                try:
+                    user_home = Path(pwd.getpwnam(target_user).pw_dir)
+                except KeyError:
+                    return DaemonActionResult(
+                        ok=False,
+                        action="daemon.run_system_repair",
+                        message=f"Could not resolve home directory for user '{target_user}'.",
+                        dry_run=is_dry,
+                        details={"repair_action": action, "username": target_user},
+                    )
+
+            wd_user_root = user_home / ".local" / "share" / "waydroid"
+            media_dir = wd_user_root / "data" / "media"
+            storage_dir = media_dir / "0"
+
+            setfacl_bin = cmd.which("setfacl")
+            if setfacl_bin is None:
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message="The 'setfacl' (acl) utility is required to grant safe storage access.",
+                    dry_run=is_dry,
+                    details={"repair_action": action, "storage_path": str(storage_dir)},
+                )
+
+            acl_cmds = [
+                [setfacl_bin, "-m", f"u:{target_user}:rx", "--", str(media_dir)],
+                [setfacl_bin, "-R", "-m", f"u:{target_user}:rwx", "--", str(storage_dir)],
+                [setfacl_bin, "-R", "-d", "-m", f"u:{target_user}:rwx", "--", str(storage_dir)],
+            ]
+            details = {
+                "repair_action": action,
+                "username": target_user,
+                "storage_path": str(storage_dir),
+                "commands": acl_cmds,
+            }
+            if is_dry:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Dry run validated granting safe POSIX ACL access on '{storage_dir}' "
+                        f"for user '{target_user}' (preserves Android UID 1023 ownership)."
+                    ),
+                    dry_run=True,
+                    details=details,
+                )
+
+            if (
+                media_dir.is_symlink()
+                or storage_dir.is_symlink()
+                or not storage_dir.is_dir()
+            ):
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Waydroid internal storage '{storage_dir}' was not found. "
+                        "Start Waydroid at least once so Android initializes /sdcard."
+                    ),
+                    dry_run=False,
+                    details=details,
+                )
+
+            # Verify storage_dir resolves strictly under wd_user_root (symlink escape guard).
+            try:
+                storage_dir.resolve().relative_to(wd_user_root.resolve())
+            except ValueError:
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=(
+                        "Refused ACL update because Waydroid storage path escaped "
+                        "expected directory."
+                    ),
+                    dry_run=False,
+                    details=details,
+                )
+
+            for argv in acl_cmds:
+                acl_res = await cmd.run(argv, env=LC_ALL_ENV, timeout_seconds=60.0)
+                if acl_res.returncode != 0:
+                    detail = (
+                        _bounded(acl_res.stderr or acl_res.stdout)
+                        or f"exit code {acl_res.returncode}"
+                    )
+                    return DaemonActionResult(
+                        ok=False,
+                        action="daemon.run_system_repair",
+                        message=f"Failed to grant Waydroid storage ACL access: {detail}",
+                        dry_run=False,
+                        details={
+                            **details,
+                            "failed_command": argv,
+                            "returncode": acl_res.returncode,
+                        },
+                    )
+
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.run_system_repair",
+                message=(
+                    f"Granted safe file manager access to Waydroid internal storage "
+                    f"({storage_dir}) for '{target_user}' while preserving Android permissions."
                 ),
                 dry_run=False,
                 details=details,

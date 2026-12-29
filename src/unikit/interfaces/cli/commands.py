@@ -613,6 +613,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wd_gpu.add_argument("--dry-run", action="store_true")
     wd_gpu.add_argument("--json", action="store_true")
+    wd_open_storage = wd_sub.add_parser(
+        "open-storage",
+        help="Open Waydroid Android internal storage (~/.local/share/waydroid/data/media/0)",
+    )
+    wd_open_storage.add_argument("--json", action="store_true")
+    wd_grant_storage = wd_sub.add_parser(
+        "grant-storage",
+        help="Grant safe POSIX ACL file-manager access to Waydroid internal storage",
+    )
+    wd_grant_storage.add_argument("--dry-run", action="store_true")
+    wd_grant_storage.add_argument("--json", action="store_true")
 
     zt_parser = integ_sub.add_parser("zerotier", help="Manage ZeroTier virtual networks")
     zt_sub = zt_parser.add_subparsers(dest="zerotier_command")
@@ -1565,6 +1576,28 @@ def _handle_integrations(args: argparse.Namespace, services: CliServices) -> int
                 _collect_job_events(
                     services.waydroid.set_gpu_mode_job(
                         args.mode, dry_run=True if args.dry_run else None
+                    )
+                )
+            )
+            payload = _last_payload(events)
+            ok = bool(payload.get("ok", True))
+            if as_json:
+                _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+                return 0 if ok else 1
+            print(events[-2].message if len(events) >= 2 else events[-1].message)
+            return 0 if ok else 1
+        if cmd == "open-storage":
+            opened = services.waydroid.open_storage_folder()
+            if as_json:
+                _print_json({"ok": True, "path": str(opened)})
+                return 0
+            print(f"Opened Waydroid storage folder: {opened}")
+            return 0
+        if cmd == "grant-storage":
+            events = asyncio.run(
+                _collect_job_events(
+                    services.waydroid.grant_storage_access_job(
+                        dry_run=True if args.dry_run else None
                     )
                 )
             )

@@ -104,6 +104,7 @@ REPAIR_ACTION_POLKIT_MAP: dict[str, str] = {
     "waydroid-gpu-igpu": ACTION_GPU,
     "waydroid-gpu-dgpu": ACTION_GPU,
     "waydroid-gpu-software": ACTION_GPU,
+    "waydroid-grant-storage-access": ACTION_REPAIR,
     "protonvpn-killswitch-fix": ACTION_NETWORK,
     "setup-flatpak": ACTION_PACKAGES,
     "remove-snap": ACTION_PACKAGES,
@@ -868,7 +869,8 @@ class DBusDaemonServer:
         needs_caller_user = (
             member == "RunSystemRepair"
             and len(body) >= 1
-            and body[0] in {"setup-virt-manager", "virt-manager-fix-groups"}
+            and body[0]
+            in {"setup-virt-manager", "virt-manager-fix-groups", "waydroid-grant-storage-access"}
         )
         caller_user = await self._resolve_caller_username(sender) if needs_caller_user else None
         user_token = CURRENT_CALLER_USER.set(caller_user)

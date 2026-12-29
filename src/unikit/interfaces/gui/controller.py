@@ -922,6 +922,30 @@ class GuiController:
         )
         return await self._consume(stream, on_event=on_event)
 
+    def inspect_waydroid_storage(self) -> dict[str, Any]:
+        """Inspect Waydroid Android internal storage existence and host read/write access."""
+        assert self.services.waydroid is not None
+        return self.services.waydroid.inspect_storage_access()
+
+    def open_waydroid_storage(self, *, use_fallback: bool = False) -> Path:
+        """Open Waydroid Android internal storage (or user root fallback) in Files."""
+        assert self.services.waydroid is not None
+        return self.services.waydroid.open_storage_folder(use_fallback=use_fallback)
+
+    async def grant_waydroid_storage_access(
+        self,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Grant safe POSIX ACL access to Waydroid internal storage via privileged daemon."""
+        assert self.services.waydroid is not None
+        stream = self.services.waydroid.grant_storage_access_job(
+            dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
     async def list_zerotier_networks(
         self, *, token: CancellationToken | None = None
     ) -> list[ZeroTierNetwork]:
