@@ -1704,7 +1704,12 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     self.mic_enable_btn.set_label(
                         _("Re-apply Clean Mic DSP") if mic.active else _("Enable Clean Mic DSP")
                     )
-                    self.mic_disable_btn.set_sensitive(bool(mic.config_present))
+                    self.mic_enable_btn.set_sensitive(
+                        bool(mic.pactl_available and mic.available_sources)
+                    )
+                    self.mic_disable_btn.set_sensitive(
+                        bool(mic.config_present or mic.node_active)
+                    )
 
                 self._show_toast(_("GPU and VA-API diagnostics updated."))
 
