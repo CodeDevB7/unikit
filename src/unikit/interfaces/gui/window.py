@@ -1560,6 +1560,53 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             br_group.add(_make_button_box([br_en, br_rst]))
             page.add(br_group)
 
+            mic_group = Adw.PreferencesGroup(
+                title=_esc(_("Built-in Microphone Clean DSP (PipeWire WebRTC — User-Space)")),
+                description=_esc(
+                    _(
+                        "Fixes muffled/phase-inverted laptop mics, DC offset, fan rumble, echo, "
+                        "and keyboard clicks via ~/.config/pipewire/pipewire.conf.d/ "
+                        "(zero root required; reversible via Trash)."
+                    )
+                ),
+            )
+            self.mic_status_row = Adw.ActionRow(
+                title=_esc(_("Clean Mic DSP Status")),
+                subtitle=_esc(_("Inspecting PipeWire ALSA microphones...")),
+            )
+            self.mic_status_row.set_subtitle_lines(0)
+            mic_group.add(self.mic_status_row)
+            self.mic_source_combo, self._mic_source_vals = _make_combo_row(
+                _("Input Mic"),
+                [(_("Auto-detect built-in ALSA mic"), "")],
+            )
+            mic_group.add(self.mic_source_combo)
+            self.mic_channel_combo, self._mic_channel_vals = _make_combo_row(
+                _("Capture Channel"),
+                [
+                    (_("FL Only — Fix Stereo Phase Inversion (Recommended)"), "fl"),
+                    (_("FR Only — Right Capsule Only"), "fr"),
+                    (_("Auto Mono — Keep Default Remix"), "auto"),
+                ],
+            )
+            mic_group.add(self.mic_channel_combo)
+            self.mic_gain_combo, self._mic_gain_vals = _make_combo_row(
+                _("Raw Hardware Gain"),
+                [
+                    (_("28% Raw HW Gain (Disable Mic Boost — Recommended)"), "28"),
+                    (_("50% Raw HW Gain"), "50"),
+                    (_("Keep Current Hardware Gain"), "keep"),
+                ],
+            )
+            mic_group.add(self.mic_gain_combo)
+            self.mic_enable_btn = _make_button(_("Enable Clean Mic DSP"), suggested=True)
+            self.mic_enable_btn.connect("clicked", lambda _b: self._enable_clean_mic())
+            self.mic_disable_btn = _make_button(_("Revert to Default Mic"))
+            self.mic_disable_btn.set_sensitive(False)
+            self.mic_disable_btn.connect("clicked", lambda _b: self._disable_clean_mic())
+            mic_group.add(_make_button_box([self.mic_enable_btn, self.mic_disable_btn]))
+            page.add(mic_group)
+
             off_group = Adw.PreferencesGroup(
                 title=_("Per-App Discrete GPU Offload (Wayland)"),
                 description=_("Creates a local ~/.local/share/applications override with PrefersNonDefaultGPU=true."),
@@ -1631,6 +1678,34 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     if b.installed
                 ] or [_("No supported browsers detected.")]
                 self.browser_accel_label.set_text("\n".join(br_lines))
+
+                mic = data.get("mic_status")
+                if mic is not None:
+                    default_in = mic.default_source or _("unknown")
+                    self.mic_status_row.set_subtitle(
+                        _esc(
+                            _("Status: {}\nCurrent default input: {}").format(
+                                mic.summary, default_in
+                            )
+                        )
+                    )
+                    src_labels = [_("Auto-detect built-in ALSA mic")]
+                    src_vals = [""]
+                    for src in mic.available_sources:
+                        src_labels.append(src.name)
+                        src_vals.append(src.name)
+                    self._mic_source_vals = src_vals
+                    self.mic_source_combo.set_model(Gtk.StringList.new(src_labels))
+                    target_src = mic.configured_target or mic.recommended_source or ""
+                    _set_combo_value(self.mic_source_combo, self._mic_source_vals, target_src)
+                    _set_combo_value(
+                        self.mic_channel_combo, self._mic_channel_vals, mic.configured_channel
+                    )
+                    self.mic_enable_btn.set_label(
+                        _("Re-apply Clean Mic DSP") if mic.active else _("Enable Clean Mic DSP")
+                    )
+                    self.mic_disable_btn.set_sensitive(bool(mic.config_present))
+
                 self._show_toast(_("GPU and VA-API diagnostics updated."))
 
             self._start_worker(
@@ -1720,6 +1795,56 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     events, _("Per-app GPU offload updated."), show_dialog=True
                 ),
                 status_text=_("Updating GPU offload for {}...").format(desktop_id),
+            )
+
+        def _enable_clean_mic(self) -> None:
+            dry_run = self._is_dry_run()
+            src_raw = _combo_value(self.mic_source_combo, self._mic_source_vals, "")
+            source_name = src_raw or None
+            channel = _combo_value(self.mic_channel_combo, self._mic_channel_vals, "fl")
+            gain_raw = _combo_value(self.mic_gain_combo, self._mic_gain_vals, "28")
+            hw_gain: int | None = None if gain_raw == "keep" else int(gain_raw)
+            self._start_worker(
+                lambda token, emit: self.controller.enable_clean_mic(
+                    source_name=source_name,
+                    channel_mode=channel,
+                    hw_gain_percent=hw_gain,
+                    dry_run=dry_run,
+                    token=token,
+                    on_event=emit,
+                ),
+                lambda events: self._report_job_result(
+                    events,
+                    _("PipeWire WebRTC Clean Mic DSP updated."),
+                    refresh_cb=self._refresh_gpu_media,
+                    show_dialog=True,
+                ),
+                status_text=(
+                    _("Previewing PipeWire WebRTC Clean Mic DSP...")
+                    if dry_run
+                    else _("Applying PipeWire WebRTC Clean Mic DSP and restarting PipeWire...")
+                ),
+                cancellable=dry_run,
+            )
+
+        def _disable_clean_mic(self) -> None:
+            dry_run = self._is_dry_run()
+            self._start_worker(
+                lambda token, emit: self.controller.disable_clean_mic(
+                    dry_run=dry_run, token=token, on_event=emit
+                ),
+                lambda events: self._report_job_result(
+                    events,
+                    _("PipeWire Clean Mic DSP reverted to default microphone."),
+                    refresh_cb=self._refresh_gpu_media,
+                    show_dialog=True,
+                ),
+                status_text=(
+                    _("Previewing PipeWire Clean Mic DSP revert...")
+                    if dry_run
+                    else _("Reverting PipeWire Clean Mic DSP and restarting PipeWire...")
+                ),
+                cancellable=dry_run,
             )
 
         # =====================================================================

@@ -6,6 +6,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from unikit.backends.audio_mic import (
+    ALLOWED_MIC_CHANNELS,
+    DEFAULT_HW_GAIN_PERCENT,
+    AudioMicBackend,
+    AudioMicError,
+    AudioMicValidationError,
+    CleanMicStatus,
+)
 from unikit.backends.base import NvidiaDriverFlavor
 from unikit.backends.gpu_hw import GpuHardwareBackend, GpuValidationError
 from unikit.backends.media_accel import (
@@ -38,15 +46,17 @@ class GpuMediaManager:
         engine: UniKitEngine | None = None,
         gpu_backend: GpuHardwareBackend | None = None,
         media_backend: MediaAccelBackend | None = None,
+        audio_backend: AudioMicBackend | None = None,
         daemon_client: PrivilegedDaemonClient | None = None,
     ) -> None:
         self.engine = engine or UniKitEngine()
         self.gpu_backend = gpu_backend or GpuHardwareBackend()
         self.media_backend = media_backend or MediaAccelBackend(gpu_backend=self.gpu_backend)
+        self.audio_backend = audio_backend or AudioMicBackend()
         self._daemon_client = daemon_client
 
     async def get_overview(self, *, token: CancellationToken | None = None) -> dict[str, Any]:
-        """Collect read-only GPU, Secure Boot, offload tool, driver, and VA-API diagnostics."""
+        """Collect read-only GPU, Secure Boot, offload tool, driver, VA-API, and mic diagnostics."""
         gpus = await self.gpu_backend.detect_gpus(token=token)
         active_nvidia = await self.gpu_backend.detect_active_nvidia_driver(
             gpus=gpus, token=token
@@ -58,6 +68,7 @@ class GpuMediaManager:
         browser_statuses = await self.media_backend.inspect_browsers(
             vainfo_ok=media_status.vainfo_ok, token=token
         )
+        mic_status = await self.audio_backend.inspect_status(token=token)
         return {
             "gpus": gpus,
             "active_nvidia_driver": active_nvidia,
@@ -66,6 +77,7 @@ class GpuMediaManager:
             "driver_recommendation": recommendation,
             "media_status": media_status,
             "browser_statuses": browser_statuses,
+            "mic_status": mic_status,
         }
 
     def switch_driver_job(
@@ -368,3 +380,96 @@ class GpuMediaManager:
             dry_run=effective_dry_run,
             token=token,
         )
+
+    def enable_clean_mic_job(
+        self,
+        *,
+        source_name: str | None = None,
+        channel_mode: str = "fl",
+        hw_gain_percent: int | None = DEFAULT_HW_GAIN_PERCENT,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Enable user-space PipeWire WebRTC Clean Mic DSP (phase-inversion, AEC, NS, AGC)."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if not effective_dry_run:
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message="Applying PipeWire WebRTC Clean Mic DSP and restarting PipeWire...",
+                    percent=None,
+                )
+            res = await self.audio_backend.enable_clean_mic(
+                source_name=source_name,
+                channel_mode=channel_mode,
+                hw_gain_percent=hw_gain_percent,
+                dry_run=effective_dry_run,
+                token=cancel_token,
+            )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=res["message"],
+                percent=95.0,
+                payload=res,
+            )
+
+        return self.engine.run_job(
+            action="audio.clean_mic_enable",
+            target=source_name or "auto",
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+    def disable_clean_mic_job(
+        self,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Disable PipeWire WebRTC Clean Mic DSP (Trash-first revert + PipeWire restart)."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if not effective_dry_run:
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message="Reverting PipeWire Clean Mic DSP (moving config to Trash)...",
+                    percent=None,
+                )
+            res = await self.audio_backend.disable_clean_mic(
+                dry_run=effective_dry_run,
+                token=cancel_token,
+            )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=res["message"],
+                percent=95.0,
+                payload=res,
+            )
+
+        return self.engine.run_job(
+            action="audio.clean_mic_disable",
+            target="clean_mic_source",
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+
+__all__ = [
+    "ALLOWED_MIC_CHANNELS",
+    "DEFAULT_HW_GAIN_PERCENT",
+    "AudioMicBackend",
+    "AudioMicError",
+    "AudioMicValidationError",
+    "CleanMicStatus",
+    "GpuMediaManager",
+]

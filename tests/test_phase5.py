@@ -11,6 +11,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from unikit.backends._exec import CommandResult
+from unikit.backends.audio_mic import (
+    CLEAN_MIC_CONF_FILENAME,
+    CLEAN_MIC_NODE_NAME,
+    LEGACY_CLEAN_MIC_CONF_FILENAME,
+    AudioMicBackend,
+    AudioMicValidationError,
+    render_clean_mic_conf,
+)
 from unikit.backends.base import ChargingMode, NvidiaDriverFlavor, PerformanceProfile
 from unikit.backends.gpu_hw import GpuHardwareBackend, GpuValidationError
 from unikit.backends.media_accel import (
@@ -705,3 +713,208 @@ def test_cli_and_gui_controller_phase5_integration(
     assert asyncio.run(gui.reset_app_offload("blender.desktop", dry_run=True))[-1].status == JobStatus.COMPLETED
     assert asyncio.run(gui.load_power()).vendor_family == "generic"
     assert len(asyncio.run(gui.list_sandbox_permissions("flatpak", "org.videolan.VLC"))) == 6
+
+
+# --- F. PipeWire WebRTC Clean Mic DSP (User-Space Audio) ---
+
+
+def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path) -> None:
+    pci_mic = "alsa_input.pci-0000_00_1f.3.analog-stereo"
+    usb_mic = "alsa_input.usb-Generic_USB_Mic-00.mono-fallback"
+
+    # Strict validation rejects shell metacharacters, monitor sources, bad channel, invalid gain.
+    with pytest.raises(AudioMicValidationError):
+        render_clean_mic_conf("alsa_input.bad;id")
+    with pytest.raises(AudioMicValidationError):
+        render_clean_mic_conf("alsa_output.pci-0000_00_1f.3.analog-stereo.monitor")
+    with pytest.raises(AudioMicValidationError):
+        render_clean_mic_conf(pci_mic, channel_mode="stereo")
+
+    fl_conf = render_clean_mic_conf(pci_mic, channel_mode="fl")
+    assert "Managed by UniKit" in fl_conf
+    assert "libpipewire-module-echo-cancel" in fl_conf
+    assert "aec/libspa-aec-webrtc" in fl_conf
+    assert "monitor.mode  = true" in fl_conf
+    assert "audio.position    = [ FL ]" in fl_conf
+    assert "stream.dont-remix = true" in fl_conf
+    assert f'target.object     = "{pci_mic}"' in fl_conf
+
+    fr_conf = render_clean_mic_conf(pci_mic, channel_mode="fr")
+    assert "audio.position    = [ FR ]" in fr_conf
+    assert "stream.dont-remix = true" in fr_conf
+
+    auto_conf = render_clean_mic_conf(pci_mic, channel_mode="auto")
+    assert "audio.position    = [ MONO ]" in auto_conf
+    assert "stream.dont-remix" not in auto_conf
+
+    conf_dir = tmp_path / "pipewire.conf.d"
+    conf_dir.mkdir(parents=True)
+    legacy_file = conf_dir / LEGACY_CLEAN_MIC_CONF_FILENAME
+    legacy_file.write_text(fl_conf, encoding="utf-8")
+
+    state = {"clean_active": False, "default_source": pci_mic}
+
+    def _handler(argv: tuple[str, ...]) -> CommandResult:
+        if argv[:3] == ("pactl", "list", "short"):
+            rows = [
+                f"10\t{usb_mic}\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED",
+                f"67\t{pci_mic}\tPipeWire\ts32le 2ch 48000Hz\tRUNNING",
+            ]
+            if state["clean_active"]:
+                rows.append(
+                    f"39\t{CLEAN_MIC_NODE_NAME}\tPipeWire\tfloat32le 1ch 48000Hz\tRUNNING"
+                )
+            return CommandResult(0, "\n".join(rows) + "\n", "")
+        if argv[:2] == ("pactl", "get-default-source"):
+            return CommandResult(0, state["default_source"] + "\n", "")
+        if argv[0].endswith("systemctl") and "restart" in argv:
+            has_conf = (conf_dir / CLEAN_MIC_CONF_FILENAME).is_file() or legacy_file.is_file()
+            state["clean_active"] = has_conf
+            if not has_conf:
+                state["default_source"] = pci_mic
+            return CommandResult(0, "", "")
+        if argv[:2] == ("pactl", "set-default-source"):
+            state["default_source"] = argv[2]
+            return CommandResult(0, "", "")
+        if argv[0].endswith("gio") and argv[1:3] == ("trash", "--"):
+            Path(argv[3]).unlink(missing_ok=True)
+            return CommandResult(0, "", "")
+        return CommandResult(0, "", "")
+
+    runner = _FakeRunner(
+        binaries={"pactl", "systemctl", "gio"},
+        handler=_handler,
+    )
+    backend = AudioMicBackend(
+        runner=runner,
+        config_dir=conf_dir,
+        settle_attempts=2,
+        settle_interval=0.0,
+    )
+
+    initial = asyncio.run(backend.inspect_status())
+    assert initial.pactl_available is True
+    assert initial.recommended_source == pci_mic
+    assert initial.config_present is True
+    assert initial.active is False
+
+    with pytest.raises(AudioMicValidationError):
+        asyncio.run(backend.enable_clean_mic(hw_gain_percent=5, dry_run=True))
+
+    # Dry-run previews without modifying files.
+    dry = asyncio.run(backend.enable_clean_mic(channel_mode="fl", hw_gain_percent=28, dry_run=True))
+    assert dry["dry_run"] is True
+    assert not (conf_dir / CLEAN_MIC_CONF_FILENAME).exists()
+    assert legacy_file.exists()
+
+    # Live enable trashes legacy file, writes 10-unikit-clean-mic.conf, restarts PipeWire.
+    applied = asyncio.run(
+        backend.enable_clean_mic(channel_mode="fr", hw_gain_percent=28, dry_run=False)
+    )
+    assert applied["ok"] is True
+    assert applied["node_active"] is True
+    assert not legacy_file.exists()
+    managed = conf_dir / CLEAN_MIC_CONF_FILENAME
+    assert managed.name == "10-unikit-clean-mic.conf"
+    assert managed.is_file()
+    assert "audio.position    = [ FR ]" in managed.read_text(encoding="utf-8")
+    assert ("/usr/bin/gio", "trash", "--", str(legacy_file)) in runner.calls
+    assert ("pactl", "set-source-volume", pci_mic, "28%") in runner.calls
+    assert ("pactl", "set-default-source", CLEAN_MIC_NODE_NAME) in runner.calls
+    assert ("pactl", "set-source-volume", CLEAN_MIC_NODE_NAME, "100%") in runner.calls
+
+    after = asyncio.run(backend.inspect_status())
+    assert after.active is True
+    assert after.is_default_source is True
+    assert after.configured_channel == "fr"
+
+    # Live disable moves managed conf to Trash and restarts PipeWire.
+    reverted = asyncio.run(backend.disable_clean_mic(dry_run=False))
+    assert reverted["ok"] is True
+    assert not managed.exists()
+    assert ("/usr/bin/gio", "trash", "--", str(managed)) in runner.calls
+    final = asyncio.run(backend.inspect_status())
+    assert final.active is False
+    assert final.config_present is False
+
+
+def test_cli_and_gui_controller_clean_mic_dsp(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pci_mic = "alsa_input.pci-0000_00_1f.3.analog-stereo"
+    engine, _ = _make_engine(tmp_path)
+    runner = _FakeRunner(
+        binaries={"lspci", "pactl", "systemctl", "gio"},
+        handler=lambda argv: CommandResult(
+            0,
+            (
+                f"67\t{pci_mic}\tPipeWire\ts32le 2ch 48000Hz\tRUNNING\n"
+                if argv[:3] == ("pactl", "list", "short")
+                else (pci_mic + "\n" if argv[:2] == ("pactl", "get-default-source") else "")
+            ),
+            "",
+        ),
+    )
+    gpu_backend = GpuHardwareBackend(
+        runner=runner,
+        user_desktop_dir=tmp_path / "uapps",
+        backups_dir=tmp_path / "bk",
+    )
+    media_backend = MediaAccelBackend(
+        runner=runner,
+        gpu_backend=gpu_backend,
+        home_dir=tmp_path / "home",
+        user_desktop_dir=tmp_path / "uapps",
+        backups_dir=tmp_path / "bk",
+        user_groups_fn=lambda: {"video", "render"},
+    )
+    audio_backend = AudioMicBackend(
+        runner=runner,
+        config_dir=tmp_path / "pipewire.conf.d",
+        settle_attempts=1,
+        settle_interval=0.0,
+    )
+    gpu_mgr = GpuMediaManager(
+        engine=engine,
+        gpu_backend=gpu_backend,
+        media_backend=media_backend,
+        audio_backend=audio_backend,
+    )
+    services = CliServices(
+        engine=engine,
+        apps=AppManager(engine=engine, runner=runner, home_dir=tmp_path / "home"),
+        cleaner=SafeCleaner(engine=engine, runner=runner, cache_dir=tmp_path / "cache"),
+        doctor=SystemDoctor(engine=engine, runner=runner, lock_paths=()),
+        gpu=gpu_mgr,
+    )
+
+    assert run_cli(["gpu", "mic", "status", "--json"], services=services) == 0
+    mic_status = json.loads(capsys.readouterr().out)
+    assert mic_status["recommended_source"] == pci_mic
+    assert mic_status["active"] is False
+
+    assert (
+        run_cli(
+            ["gpu", "mic", "enable", "--channel", "fl", "--hw-gain", "28", "--dry-run", "--json"],
+            services=services,
+        )
+        == 0
+    )
+    enable_out = json.loads(capsys.readouterr().out)
+    assert enable_out["dry_run"] is True
+    assert enable_out["source_name"] == pci_mic
+
+    assert run_cli(["gpu", "mic", "disable", "--dry-run", "--json"], services=services) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+    gui = GuiController(services=services)
+    overview = asyncio.run(gui.load_gpu_media())
+    assert overview["mic_status"].recommended_source == pci_mic
+    assert (
+        asyncio.run(gui.enable_clean_mic(channel_mode="fl", hw_gain_percent=28, dry_run=True))[
+            -1
+        ].status
+        == JobStatus.COMPLETED
+    )
+    assert asyncio.run(gui.disable_clean_mic(dry_run=True))[-1].status == JobStatus.COMPLETED

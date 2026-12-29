@@ -25,9 +25,9 @@ UniKit bridges that gap in one native GTK 4 + libadwaita app: it makes day-to-da
   - Official **Web Browser Installer / Reinstaller** for **Firefox** (Mozilla APT), **Google Chrome**, and **Brave** (DEB822 repositories scoped to `Architectures: amd64`), plus **Chromium** via Flathub.
 - **3-Stage Safe Cleaner (`Scan -> Preview -> Execute`)**
   - APT orphan dependencies & package archive cache, disabled old Snap revisions, unused Flatpak runtimes (read-only metadata inspection), `systemd-journald` logs, incomplete/cancelled **Timeshift & Snapper** snapshots (5-layer safety guard; never touches valid restore points), thumbnails, and opt-in **Firefox / Chrome / Chromium / Brave** web caches across **APT, Snap, and Flatpak**.
-- **GPU Drivers, Media VA-API & Browser Acceleration**
+- **GPU Drivers, Media VA-API, Browser Acceleration & Built-in Mic Clean DSP**
   - Live detection of active **Intel (`i915`/`xe`, `vainfo` iHD)** and **NVIDIA** drivers (`nvidia-driver-*` + module version) and Secure Boot MOK notices.
-  - NVIDIA driver switcher (`nouveau`, `nvidia-open`, `nvidia-proprietary` via `ubuntu-drivers`), **Intel/NVIDIA VA-API** presets, separate **Multimedia Codecs** (`ubuntu-restricted-extras`), **OBS Studio** APT/Flatpak diagnostics, **Browser VA-API status & 1-click setup/reset**, and Wayland **Per-App GPU Offload**.
+  - NVIDIA driver switcher (`nouveau`, `nvidia-open`, `nvidia-proprietary` via `ubuntu-drivers`), **Intel/NVIDIA VA-API** presets, separate **Multimedia Codecs** (`ubuntu-restricted-extras`), **OBS Studio** APT/Flatpak diagnostics, **Browser VA-API status & 1-click setup/reset**, Wayland **Per-App GPU Offload**, and 1-click user-space **Built-in Microphone Clean DSP (PipeWire WebRTC)** fixing stereo phase inversion (`FL`/`FR`), DC offset, fan rumble, echo, and keyboard clicks (reversible via Trash, zero root required).
 - **Gaming Setup (Steam, Lutris, Vulkan 32-bit, Hybrid GPU, GameMode & MangoHud)**
   - Preflight readiness checks for 32-bit multiarch (`i386`), Ubuntu `multiverse`, 64/32-bit Vulkan & OpenGL (`libvulkan1:i386`, `mesa-vulkan-drivers:i386`, `libgl1:i386`), matching 32-bit NVIDIA GL (`libnvidia-gl-<series>:i386`), `wine32:i386`, and `steam-devices` controller udev rules.
   - 1-click installation for **Steam** (Native APT `steam-installer` recommended, or Flatpak + `steam-devices`) and **Lutris** (Flatpak from Flathub or Native APT from `multiverse` + Wine 32-bit), plus optional **GameMode** & **MangoHud** — warning against Snap Steam and NTFS game libraries.
@@ -129,6 +129,7 @@ unikit --help       # Full CLI help (alias: ukit)
 | | `unikit gpu media <intel-modern\|intel-legacy\|nvidia-vaapi\|ubuntu-codecs> [--dry-run]` | Install VA-API drivers or multimedia codecs (`ubuntu-restricted-extras`) |
 | | `unikit gpu browser <firefox\|google-chrome\|chromium\|brave> [--reset] [--dry-run]` | Enable or reset browser hardware video acceleration (with automatic backup) |
 | | `unikit gpu offload <app.desktop> [--nvidia-env] [--reset] [--dry-run]` | Configure or reset Wayland per-app discrete GPU offload |
+| | `unikit gpu mic <status\|enable\|disable> [--channel fl\|fr\|auto] [--hw-gain 28\|50\|keep] [--dry-run]` | Inspect, enable, or revert user-space PipeWire WebRTC Clean Mic DSP (fixes phase inversion, DC offset & noise) |
 | **Gaming** | `unikit gaming status` | Inspect `i386`, `multiverse`, 64/32-bit Vulkan/NVIDIA libs, Steam, Lutris, GameMode, and MangoHud |
 | | `unikit gaming install-steam [--method apt\|flatpak] [--dry-run]` | Install Steam (Native APT `steam-installer` + 32-bit Vulkan/GPU libs, or Flatpak + `steam-devices`) |
 | | `unikit gaming install-lutris [--method flatpak\|apt] [--dry-run]` | Install Lutris (Flatpak from Flathub, or Native APT + `wine32:i386` + `winetricks` + 32-bit Vulkan) |
@@ -158,7 +159,7 @@ unikit --help       # Full CLI help (alias: ukit)
 - **Background Upgrade Resilience:** Daemon APT transactions use `-o DPkg::Lock::Timeout=120`, `NEEDRESTART_SUSPEND=1`, and `/etc/needrestart/conf.d/99-unikit.conf` so concurrent `unattended-upgrades` or `needrestart` hooks never interrupt active operations.
 - **Trash-first & Reversible:** User-space cleanup always moves files to Trash (`gio trash --`), browser/desktop overrides create automatic backups before modifying `~/.local/share/applications/` or `user.js`, DNS uses a single drop-in (`/etc/systemd/resolved.conf.d/99-unikit-dns.conf`), and Snap removal is reversible via `99-unikit-nosnap.pref` while preserving `~/snap`.
 - **Native Ubuntu GNOME UI:** The GTK 4 + libadwaita GUI uses standard Adwaita widgets with zero hardcoded stylesheets so Ubuntu Yaru Light/Dark themes, accent colors, and GNOME Wayland integration work natively, with automatic live status refresh whenever you switch sidebar pages or sub-tabs.
-- **Verified in CI:** Backed by **152 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 9-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
+- **Verified in CI:** Backed by **154 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 9-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
 
 ## Project Documentation
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, English-only app standard, and security guardrails.

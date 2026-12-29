@@ -392,6 +392,36 @@ def build_parser() -> argparse.ArgumentParser:
     gpu_browser.add_argument("--dry-run", action="store_true", help="Preview without writing")
     gpu_browser.add_argument("--json", action="store_true", help="Output structured JSON")
 
+    gpu_mic = gpu_sub.add_parser(
+        "mic",
+        help="Configure user-space PipeWire WebRTC Clean Mic DSP (phase inversion, AEC, NS, AGC)",
+    )
+    gpu_mic.add_argument(
+        "action",
+        choices=("status", "enable", "disable"),
+        default="status",
+        nargs="?",
+        help="Inspect, enable, or revert PipeWire WebRTC Clean Mic DSP",
+    )
+    gpu_mic.add_argument(
+        "--source",
+        default=None,
+        help="Specific ALSA PipeWire source name (alsa_input.*); defaults to auto-detected mic",
+    )
+    gpu_mic.add_argument(
+        "--channel",
+        choices=("fl", "fr", "auto"),
+        default="fl",
+        help="Capture channel mode: fl (fix phase inversion), fr, or auto (default: fl)",
+    )
+    gpu_mic.add_argument(
+        "--hw-gain",
+        default="28",
+        help="Raw ALSA mic gain percentage (10-100) or 'keep' to leave unchanged (default: 28)",
+    )
+    gpu_mic.add_argument("--dry-run", action="store_true", help="Preview without modifying PipeWire")
+    gpu_mic.add_argument("--json", action="store_true", help="Output structured JSON")
+
     # --- gaming ---
     gaming_parser = subparsers.add_parser(
         "gaming",
@@ -1079,10 +1109,55 @@ def _handle_gpu(args: argparse.Namespace, services: CliServices) -> int:
         print(events[-2].message if len(events) >= 2 else events[-1].message)
         return 0
 
+    if args.gpu_command == "mic":
+        if args.action == "status":
+            mic = asyncio.run(services.gpu.audio_backend.inspect_status())
+            if as_json:
+                _print_json(
+                    {
+                        "ok": True,
+                        **asdict(mic),
+                        "config_path": str(mic.config_path) if mic.config_path else None,
+                    }
+                )
+                return 0
+            print(f"Clean Mic DSP: {mic.summary}")
+            print(f"Default input: {mic.default_source or 'unknown'}")
+            for src in mic.available_sources:
+                print(f"  - {src.name} ({src.format_spec}, {src.state})")
+            return 0
+        if args.action == "disable":
+            events = asyncio.run(
+                _collect_job_events(
+                    services.gpu.disable_clean_mic_job(dry_run=True if args.dry_run else None)
+                )
+            )
+        else:
+            raw_gain = str(args.hw_gain).strip().lower()
+            hw_gain: int | None = None if raw_gain == "keep" else int(raw_gain)
+            events = asyncio.run(
+                _collect_job_events(
+                    services.gpu.enable_clean_mic_job(
+                        source_name=args.source,
+                        channel_mode=args.channel,
+                        hw_gain_percent=hw_gain,
+                        dry_run=True if args.dry_run else None,
+                    )
+                )
+            )
+        payload = _last_payload(events)
+        ok = bool(payload.get("ok", True))
+        if as_json:
+            _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+            return 0 if ok else 1
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0 if ok else 1
+
     overview = asyncio.run(services.gpu.get_overview())
     rec = overview["driver_recommendation"]
     active_nv = overview["active_nvidia_driver"]
     browser_statuses = overview.get("browser_statuses", [])
+    mic_status = overview.get("mic_status")
     if as_json:
         _print_json(
             {
@@ -1101,6 +1176,16 @@ def _handle_gpu(args: argparse.Namespace, services: CliServices) -> int:
                     }
                     for b in browser_statuses
                 ],
+                "mic_status": (
+                    {
+                        **asdict(mic_status),
+                        "config_path": (
+                            str(mic_status.config_path) if mic_status.config_path else None
+                        ),
+                    }
+                    if mic_status is not None
+                    else None
+                ),
             }
         )
         return 0
@@ -1127,6 +1212,8 @@ def _handle_gpu(args: argparse.Namespace, services: CliServices) -> int:
         for b in browser_statuses:
             pkg = f" ({b.packaging})" if b.installed else ""
             print(f"  - {b.browser}{pkg}: [{b.status.upper()}] {b.details}")
+    if mic_status is not None:
+        print(f"Built-in Mic Clean DSP (PipeWire): {mic_status.summary}")
     return 0
 
 
