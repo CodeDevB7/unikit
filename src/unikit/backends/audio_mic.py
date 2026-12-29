@@ -24,10 +24,13 @@ LEGACY_CLEAN_MIC_CONF_FILENAME = "10-clean-mic.conf"
 
 ALLOWED_MIC_CHANNELS: frozenset[str] = frozenset({"fl", "fr", "auto"})
 DEFAULT_HW_GAIN_PERCENT = 28
+DEFAULT_RESTORE_HW_GAIN_PERCENT = 50
 
 _ALSA_SOURCE_NAME_RE = re.compile(r"\Aalsa_input\.[A-Za-z0-9._:-]{2,160}\Z")
 _TARGET_OBJ_RE = re.compile(r'target\.object\s*=\s*"([^"]+)"')
 _POSITION_RE = re.compile(r"audio\.position\s*=\s*\[\s*([A-Za-z]+)\s*\]")
+_PREV_GAIN_RE = re.compile(r"^#\s*unikit\.prev_hw_gain\s*=\s*(\d{1,3})\s*$", re.MULTILINE)
+_PACTL_VOL_PCT_RE = re.compile(r"/\s*(\d{1,3})%\s*/")
 
 
 class AudioMicError(RuntimeError):
@@ -141,10 +144,27 @@ def choose_recommended_source(sources: list[MicSourceInfo]) -> str | None:
     return sources[0].name
 
 
-def render_clean_mic_conf(target_source: str, *, channel_mode: str = "fl") -> str:
+def parse_pactl_volume_percent(stdout: str) -> int | None:
+    """Extract channel percentage from `pactl get-source-volume <source>` output."""
+    match = _PACTL_VOL_PCT_RE.search(stdout)
+    if not match:
+        return None
+    val = int(match.group(1))
+    if not (1 <= val <= 150):
+        return None
+    return max(10, min(100, val))
+
+
+def render_clean_mic_conf(
+    target_source: str,
+    *,
+    channel_mode: str = "fl",
+    prev_hw_gain: int | None = None,
+) -> str:
     """Render SPA-JSON PipeWire WebRTC Echo/Noise/Phase-Inversion DSP configuration."""
     valid_source = validate_alsa_source_name(target_source)
     valid_channel = validate_channel_mode(channel_mode)
+    valid_prev_gain = validate_hw_gain_percent(prev_hw_gain)
 
     if valid_channel == "fl":
         capture_desc = "Built-in Mic Raw Capture (FL only)"
@@ -162,10 +182,15 @@ def render_clean_mic_conf(target_source: str, *, channel_mode: str = "fl") -> st
         capture_desc = "Built-in Mic Raw Capture (Mono)"
         pos_line = "                audio.position    = [ MONO ]\n"
 
+    prev_gain_line = (
+        f"# unikit.prev_hw_gain = {valid_prev_gain}\n" if valid_prev_gain is not None else ""
+    )
+
     return (
         "# Managed by UniKit — PipeWire WebRTC Clean Mic DSP\n"
         "# Fixes built-in laptop mic stereo phase inversion, DC offset, fan rumble,\n"
         "# background noise, echo, and keyboard/mouse transients in user-space.\n"
+        f"{prev_gain_line}"
         "\n"
         "context.modules = [\n"
         "    {   name = libpipewire-module-echo-cancel\n"
@@ -231,12 +256,12 @@ def _atomic_write_text(path: Path, content: str, *, mode: int = 0o644) -> None:
         raise
 
 
-def _parse_existing_conf(conf_path: Path) -> tuple[str, str]:
-    """Return (configured_target, configured_channel) from a PipeWire Clean Mic conf."""
+def _parse_existing_conf(conf_path: Path) -> tuple[str, str, int | None]:
+    """Return (configured_target, configured_channel, prev_hw_gain) from a Clean Mic conf."""
     try:
         text = conf_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return "", "fl"
+        return "", "fl", None
     t_match = _TARGET_OBJ_RE.search(text)
     target = t_match.group(1).strip() if t_match else ""
     channel = "auto"
@@ -247,7 +272,13 @@ def _parse_existing_conf(conf_path: Path) -> tuple[str, str]:
             channel = pos
         else:
             channel = "fl"
-    return target, channel
+    g_match = _PREV_GAIN_RE.search(text)
+    prev_gain: int | None = None
+    if g_match:
+        parsed = int(g_match.group(1))
+        if 10 <= parsed <= 100:
+            prev_gain = parsed
+    return target, channel, prev_gain
 
 
 class AudioMicBackend:
@@ -314,7 +345,7 @@ class AudioMicBackend:
         configured_target = ""
         configured_channel = "fl"
         if primary_conf is not None:
-            configured_target, configured_channel = await asyncio.to_thread(
+            configured_target, configured_channel, _prev_gain = await asyncio.to_thread(
                 _parse_existing_conf, primary_conf
             )
 
@@ -415,6 +446,55 @@ class AudioMicBackend:
             await asyncio.sleep(min(1.0, self._settle_interval * 2))
         return node_ready, target_ready
 
+    async def _read_source_volume(
+        self,
+        source_name: str,
+        *,
+        token: CancellationToken | None,
+    ) -> int | None:
+        res = await self._runner.run(
+            ["pactl", "get-source-volume", source_name],
+            token=token,
+            timeout_seconds=5.0,
+        )
+        if res.returncode != 0:
+            return None
+        return parse_pactl_volume_percent(res.stdout)
+
+    async def _wait_for_pipewire_reverted(
+        self,
+        preferred_source: str | None,
+        *,
+        token: CancellationToken | None,
+    ) -> tuple[bool, list[MicSourceInfo]]:
+        """Wait after revert restart until ALSA mics return and clean_mic_source is gone."""
+        node_still_active = False
+        sources: list[MicSourceInfo] = []
+        for attempt in range(self._settle_attempts):
+            if token is not None and token.is_cancelled:
+                raise asyncio.CancelledError("Clean Mic revert check cancelled by user.")
+            res = await self._runner.run(
+                ["pactl", "list", "short", "sources"],
+                token=token,
+                timeout_seconds=5.0,
+            )
+            if res.returncode == 0:
+                sources, node_still_active = parse_pactl_short_sources(res.stdout)
+                target_present = (
+                    any(s.name == preferred_source for s in sources)
+                    if preferred_source
+                    else bool(sources)
+                )
+                if not node_still_active and target_present:
+                    break
+            if attempt + 1 < self._settle_attempts and self._settle_interval > 0:
+                await asyncio.sleep(self._settle_interval)
+
+        if self._settle_interval > 0:
+            # Allow WirePlumber's async default-nodes / volume state restore to finish.
+            await asyncio.sleep(min(1.0, self._settle_interval * 2))
+        return node_still_active, sources
+
     async def enable_clean_mic(
         self,
         *,
@@ -439,7 +519,25 @@ class AudioMicBackend:
                 "No ALSA hardware microphone ('alsa_input.*') was detected via pactl."
             )
         valid_source = validate_alsa_source_name(chosen_source)
-        conf_text = render_clean_mic_conf(valid_source, channel_mode=valid_channel)
+
+        # Preserve previously recorded pre-DSP hardware gain if re-applying, otherwise snapshot
+        # the current ALSA volume before lowering it so Revert can restore it cleanly.
+        prev_hw_gain: int | None = None
+        for existing_conf in self._active_conf_paths():
+            _, _, recorded_gain = await asyncio.to_thread(_parse_existing_conf, existing_conf)
+            if recorded_gain is not None:
+                prev_hw_gain = recorded_gain
+                break
+        if prev_hw_gain is None and valid_gain is not None and status.pactl_available:
+            current_vol = await self._read_source_volume(valid_source, token=token)
+            if current_vol is not None:
+                prev_hw_gain = current_vol
+
+        conf_text = render_clean_mic_conf(
+            valid_source,
+            channel_mode=valid_channel,
+            prev_hw_gain=prev_hw_gain,
+        )
         target_conf = self.managed_conf_path
 
         gain_desc = (
@@ -543,37 +641,138 @@ class AudioMicBackend:
         dry_run: bool = True,
         token: CancellationToken | None = None,
     ) -> dict[str, Any]:
-        """Move Clean Mic PipeWire config(s) to Trash and restart PipeWire to restore defaults."""
+        """Move Clean Mic PipeWire config(s) to Trash, restart PipeWire, and restore raw mic."""
         conf_paths = self._active_conf_paths()
-        if not conf_paths:
+        status = await self.inspect_status(token=token)
+        if not conf_paths and not status.node_active:
             return {
                 "ok": True,
                 "dry_run": dry_run,
                 "removed_paths": [],
-                "message": "PipeWire Clean Mic DSP is already disabled (no config file found).",
+                "restored_source": status.default_source or status.recommended_source,
+                "restored_hw_gain": None,
+                "node_still_active": False,
+                "message": (
+                    "PipeWire Clean Mic DSP is already disabled "
+                    "(no config file or active node found)."
+                ),
             }
+
+        configured_target = ""
+        recorded_prev_gain: int | None = None
+        for path in conf_paths:
+            target, _, prev_gain = await asyncio.to_thread(_parse_existing_conf, path)
+            if target and not configured_target:
+                configured_target = target
+            if prev_gain is not None and recorded_prev_gain is None:
+                recorded_prev_gain = prev_gain
+
+        preferred_hw_mic = configured_target or status.recommended_source
+        restore_gain: int | None = recorded_prev_gain
+        if restore_gain is None and preferred_hw_mic and status.pactl_available:
+            current_vol = await self._read_source_volume(preferred_hw_mic, token=token)
+            if current_vol is not None and current_vol <= 35:
+                restore_gain = DEFAULT_RESTORE_HW_GAIN_PERCENT
 
         path_strs = [str(p) for p in conf_paths]
         if dry_run:
+            action_part = (
+                f"move {', '.join(p.name for p in conf_paths)} to Trash and restart PipeWire"
+                if conf_paths
+                else "restart PipeWire to unload stale clean_mic_source node"
+            )
+            gain_part = (
+                f" and restore hardware gain to {restore_gain}%"
+                if restore_gain is not None
+                else ""
+            )
+            target_part = f" '{preferred_hw_mic}'" if preferred_hw_mic else ""
             return {
                 "ok": True,
                 "dry_run": True,
                 "removed_paths": path_strs,
+                "restored_source": preferred_hw_mic,
+                "restored_hw_gain": restore_gain,
+                "node_still_active": status.node_active,
                 "message": (
-                    f"Dry run: would move {', '.join(p.name for p in conf_paths)} to Trash "
-                    "and restart PipeWire user services to restore the default hardware mic."
+                    f"Dry run: would {action_part}, restore default input{target_part}{gain_part}."
                 ),
             }
 
         for path in conf_paths:
             await self._trash_file(path, token=token)
         await self._restart_pipewire_user(token=token)
+
+        node_still_active = False
+        restored_source: str | None = preferred_hw_mic
+        default_restored = False
+
+        if status.pactl_available:
+            node_still_active, live_sources = await self._wait_for_pipewire_reverted(
+                preferred_hw_mic,
+                token=token,
+            )
+            live_names = {s.name for s in live_sources}
+            if preferred_hw_mic and preferred_hw_mic in live_names:
+                restored_source = preferred_hw_mic
+            else:
+                restored_source = choose_recommended_source(live_sources)
+
+            if restored_source:
+                for attempt in range(3):
+                    if restore_gain is not None:
+                        await self._runner.run(
+                            ["pactl", "set-source-volume", restored_source, f"{restore_gain}%"],
+                            token=token,
+                            timeout_seconds=10.0,
+                        )
+                    await self._runner.run(
+                        ["pactl", "set-default-source", restored_source],
+                        token=token,
+                        timeout_seconds=10.0,
+                    )
+                    def_res = await self._runner.run(
+                        ["pactl", "get-default-source"],
+                        token=token,
+                        timeout_seconds=5.0,
+                    )
+                    if def_res.returncode == 0 and def_res.stdout.strip() == restored_source:
+                        default_restored = True
+                        break
+                    if attempt < 2 and self._settle_interval > 0:
+                        await asyncio.sleep(self._settle_interval)
+
+        removed_note = (
+            f"Moved {', '.join(p.name for p in conf_paths)} to Trash and restarted PipeWire."
+            if conf_paths
+            else "Restarted PipeWire to unload stale clean_mic_source node."
+        )
+        if node_still_active:
+            msg = (
+                f"{removed_note} Warning: '{CLEAN_MIC_NODE_NAME}' is still active — another custom "
+                "PipeWire config file may still define it."
+            )
+        else:
+            gain_note = f" (gain restored to {restore_gain}%)" if restore_gain is not None else ""
+            if restored_source and default_restored:
+                msg = (
+                    f"{removed_note} Restored default hardware mic '{restored_source}'{gain_note}."
+                )
+            elif restored_source:
+                msg = (
+                    f"{removed_note} Hardware mic '{restored_source}' is available{gain_note}; "
+                    "verify default input in Sound Settings."
+                )
+            else:
+                msg = f"{removed_note} Default hardware microphone restored."
+
         return {
-            "ok": True,
+            "ok": not node_still_active,
             "dry_run": False,
             "removed_paths": path_strs,
-            "message": (
-                f"Moved {', '.join(p.name for p in conf_paths)} to Trash and restarted PipeWire. "
-                "Default hardware microphone restored."
-            ),
+            "restored_source": restored_source,
+            "restored_hw_gain": restore_gain,
+            "default_restored": default_restored,
+            "node_still_active": node_still_active,
+            "message": msg,
         }

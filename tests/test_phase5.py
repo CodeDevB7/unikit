@@ -755,20 +755,22 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     state = {
         "clean_active": False,
         "default_source": pci_mic,
+        "raw_volume": 62,
         "post_restart_polls": 0,
         "default_set_attempts": 0,
+        "revert_default_attempts": 0,
     }
 
     def _handler(argv: tuple[str, ...]) -> CommandResult:
         if argv[:3] == ("pactl", "list", "short"):
             rows = []
-            # Simulate real WirePlumber race: right after restart, clean_mic_source appears
-            # on poll #1 BEFORE WirePlumber finishes enumerating ALSA hardware sources.
-            if state["clean_active"] and state["post_restart_polls"] == 1:
+            # Simulate real WirePlumber race: right after restart, poll #1 lacks ALSA sources.
+            if state["post_restart_polls"] == 1:
                 state["post_restart_polls"] += 1
-                rows.append(
-                    f"39\t{CLEAN_MIC_NODE_NAME}\tPipeWire\tfloat32le 1ch 48000Hz\tRUNNING"
-                )
+                if state["clean_active"]:
+                    rows.append(
+                        f"39\t{CLEAN_MIC_NODE_NAME}\tPipeWire\tfloat32le 1ch 48000Hz\tRUNNING"
+                    )
                 return CommandResult(0, "\n".join(rows) + "\n", "")
             rows.extend(
                 [
@@ -784,18 +786,31 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
             return CommandResult(0, "\n".join(rows) + "\n", "")
         if argv[:2] == ("pactl", "get-default-source"):
             return CommandResult(0, state["default_source"] + "\n", "")
+        if argv[:2] == ("pactl", "get-source-volume") and argv[2] == pci_mic:
+            pct = state["raw_volume"]
+            return CommandResult(
+                0,
+                f"Volume: front-left: 40000 /  {pct}% / -12.00 dB,   "
+                f"front-right: 40000 /  {pct}% / -12.00 dB\n",
+                "",
+            )
+        if argv[:2] == ("pactl", "set-source-volume") and argv[2] == pci_mic:
+            state["raw_volume"] = int(argv[3].rstrip("%"))
+            return CommandResult(0, "", "")
         if argv[0].endswith("systemctl") and "restart" in argv:
             has_conf = (conf_dir / CLEAN_MIC_CONF_FILENAME).is_file() or legacy_file.is_file()
             state["clean_active"] = has_conf
-            state["post_restart_polls"] = 1 if has_conf else 0
-            if not has_conf:
-                state["default_source"] = pci_mic
+            state["post_restart_polls"] = 1
             return CommandResult(0, "", "")
         if argv[:2] == ("pactl", "set-default-source"):
-            state["default_set_attempts"] += 1
-            # Simulate WirePlumber ignoring/overriding the first set-default-source call.
-            if state["default_set_attempts"] >= 2:
-                state["default_source"] = argv[2]
+            if argv[2] == CLEAN_MIC_NODE_NAME:
+                state["default_set_attempts"] += 1
+                if state["default_set_attempts"] >= 2:
+                    state["default_source"] = argv[2]
+            else:
+                state["revert_default_attempts"] += 1
+                if state["revert_default_attempts"] >= 2:
+                    state["default_source"] = argv[2]
             return CommandResult(0, "", "")
         if argv[0].endswith("gio") and argv[1:3] == ("trash", "--"):
             Path(argv[3]).unlink(missing_ok=True)
@@ -828,7 +843,7 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     assert not (conf_dir / CLEAN_MIC_CONF_FILENAME).exists()
     assert legacy_file.exists()
 
-    # Live enable trashes legacy file, writes 10-unikit-clean-mic.conf, restarts PipeWire.
+    # Live enable snapshots pre-DSP raw volume (62%), trashes legacy, writes conf, sets 28%.
     applied = asyncio.run(
         backend.enable_clean_mic(channel_mode="fr", hw_gain_percent=28, dry_run=False)
     )
@@ -836,11 +851,14 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     assert applied["node_active"] is True
     assert applied["is_default_source"] is True
     assert state["default_set_attempts"] == 2
+    assert state["raw_volume"] == 28
     assert not legacy_file.exists()
     managed = conf_dir / CLEAN_MIC_CONF_FILENAME
     assert managed.name == "10-unikit-clean-mic.conf"
     assert managed.is_file()
-    assert "audio.position    = [ FR ]" in managed.read_text(encoding="utf-8")
+    managed_text = managed.read_text(encoding="utf-8")
+    assert "audio.position    = [ FR ]" in managed_text
+    assert "# unikit.prev_hw_gain = 62" in managed_text
     assert ("/usr/bin/gio", "trash", "--", str(legacy_file)) in runner.calls
     assert ("pactl", "set-source-volume", pci_mic, "28%") in runner.calls
     assert ("pactl", "set-default-source", CLEAN_MIC_NODE_NAME) in runner.calls
@@ -851,14 +869,35 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     assert after.is_default_source is True
     assert after.configured_channel == "fr"
 
-    # Live disable moves managed conf to Trash and restarts PipeWire.
+    # Live disable moves managed conf to Trash, restarts PipeWire, waits for ALSA mic,
+    # explicitly restores default hardware mic (with retry) AND restores pre-DSP 62% gain!
     reverted = asyncio.run(backend.disable_clean_mic(dry_run=False))
     assert reverted["ok"] is True
+    assert reverted["default_restored"] is True
+    assert reverted["restored_source"] == pci_mic
+    assert reverted["restored_hw_gain"] == 62
+    assert reverted["node_still_active"] is False
+    assert state["raw_volume"] == 62
+    assert state["default_source"] == pci_mic
+    assert state["revert_default_attempts"] == 2
     assert not managed.exists()
     assert ("/usr/bin/gio", "trash", "--", str(managed)) in runner.calls
+    assert ("pactl", "set-source-volume", pci_mic, "62%") in runner.calls
+    assert ("pactl", "set-default-source", pci_mic) in runner.calls
     final = asyncio.run(backend.inspect_status())
     assert final.active is False
     assert final.config_present is False
+
+    # Stale node in memory (config already gone, but clean_mic_source still loaded) reverts cleanly.
+    state["clean_active"] = True
+    state["default_source"] = CLEAN_MIC_NODE_NAME
+    state["raw_volume"] = 28
+    stale_reverted = asyncio.run(backend.disable_clean_mic(dry_run=False))
+    assert stale_reverted["ok"] is True
+    assert stale_reverted["node_still_active"] is False
+    assert stale_reverted["restored_hw_gain"] == 50
+    assert state["raw_volume"] == 50
+    assert state["default_source"] == pci_mic
 
 
 def test_cli_and_gui_controller_clean_mic_dsp(
