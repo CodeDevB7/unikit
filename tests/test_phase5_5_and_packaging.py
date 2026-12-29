@@ -679,11 +679,64 @@ def test_auto_backup_defaults_off_and_snapshot_configured_detection(tmp_path: Pa
     assert st_empty.timeshift_configured is False
     assert st_empty.any_snapshot_configured is False
 
-    # 3. Valid Timeshift UUID -> configured!
-    ts_cfg.write_text('{"backup_device_uuid": "1111-2222-3333"}\n', encoding="utf-8")
-    st_ts = asyncio.run(mgr.inspect_snapshot_readiness())
-    assert st_ts.timeshift_configured is True
-    assert st_ts.any_snapshot_configured is True
+    # 3. Valid Timeshift UUID pointing to '/' with low space (< 30 GiB) triggers RSYNC warning.
+    from types import SimpleNamespace
+
+    ts_cfg.write_text(
+        '{"backup_device_uuid": "1111-2222-3333", "btrfs_mode": "false"}\n',
+        encoding="utf-8",
+    )
+
+    def _findmnt_root_same(argv: tuple[str, ...]) -> CommandResult:
+        if argv == ("findmnt", "-no", "FSTYPE,OPTIONS", "/"):
+            return CommandResult(0, "ext4 rw\n", "")
+        if argv == ("findmnt", "-no", "UUID", "/"):
+            return CommandResult(0, "1111-2222-3333\n", "")
+        return CommandResult(0, "", "")
+
+    low_mgr = BackupManager(
+        engine=engine,
+        runner=_FakeRunner(
+            binaries={"findmnt", "timeshift", "snapper"},
+            handler=_findmnt_root_same,
+        ),
+        timeshift_config_path=ts_cfg,
+        snapper_root_config_path=sn_cfg,
+        disk_usage_fn=lambda _p: SimpleNamespace(total=200 * 1024**3, free=10 * 1024**3),
+    )
+    st_low = asyncio.run(low_mgr.inspect_snapshot_readiness())
+    assert st_low.timeshift_configured is True
+    assert st_low.timeshift_target_mount == "/"
+    assert st_low.timeshift_rsync_space_safe is False
+    assert any("0 B" in w and "LOW DISK SPACE" in w for w in st_low.warnings)
+
+    # 3b. Valid Timeshift UUID pointing to spacious external ext4 drive is safe even if '/' is low.
+    def _findmnt_external(argv: tuple[str, ...]) -> CommandResult:
+        if argv == ("findmnt", "-no", "FSTYPE,OPTIONS", "/"):
+            return CommandResult(0, "ext4 rw\n", "")
+        if argv == ("findmnt", "-no", "UUID", "/"):
+            return CommandResult(0, "aaaa-bbbb-cccc\n", "")
+        if argv == ("findmnt", "-no", "TARGET", "UUID=1111-2222-3333"):
+            return CommandResult(0, "/mnt/backup-ext4\n", "")
+        return CommandResult(0, "", "")
+
+    ext_mgr = BackupManager(
+        engine=engine,
+        runner=_FakeRunner(
+            binaries={"findmnt", "timeshift"},
+            handler=_findmnt_external,
+        ),
+        timeshift_config_path=ts_cfg,
+        snapper_root_config_path=sn_cfg,
+        disk_usage_fn=lambda p: (
+            SimpleNamespace(total=500 * 1024**3, free=250 * 1024**3)
+            if str(p) == "/mnt/backup-ext4"
+            else SimpleNamespace(total=100 * 1024**3, free=12 * 1024**3)
+        ),
+    )
+    st_ext = asyncio.run(ext_mgr.inspect_snapshot_readiness())
+    assert st_ext.timeshift_target_mount == "/mnt/backup-ext4"
+    assert st_ext.timeshift_rsync_space_safe is True
 
     # 4. Snapper root config -> configured!
     ts_cfg.unlink()

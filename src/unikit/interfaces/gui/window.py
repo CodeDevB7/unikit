@@ -367,7 +367,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 "power": self._refresh_power,
                 "integrations": self._refresh_current_integ_tab,
                 "backup": self._detect_snapshots,
-                "settings": self._refresh_settings_snapshot_gate,
             }
             loader = auto_loaders.get(page_id)
             if loader is not None:
@@ -2929,7 +2928,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             inst_sn = _make_button(_("Install Snapper + Btrfs Assistant"))
             inst_sn.connect("clicked", lambda _b: self._install_snapshot_tool("snapper"))
             open_ts = _make_button(_("Open Timeshift"))
-            open_ts.connect("clicked", lambda _b: self._open_gnome_tool("timeshift"))
+            open_ts.connect("clicked", lambda _b: self._open_timeshift_with_space_guard())
             open_ba = _make_button(_("Open Btrfs Assistant"))
             open_ba.connect("clicked", lambda _b: self._open_gnome_tool("btrfs-assistant"))
             snap_group.add(_make_button_box([inst_ts, inst_sn, open_ts, open_ba]))
@@ -2951,6 +2950,24 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             def _done(readiness: Any) -> None:
                 self._last_snapshot_readiness = readiness
                 lines = [readiness.summary]
+                if readiness.timeshift_configured:
+                    if (
+                        readiness.timeshift_target_mount
+                        and readiness.timeshift_target_free_bytes is not None
+                    ):
+                        free_gib = readiness.timeshift_target_free_bytes / (1024**3)
+                        space_tag = (
+                            _("OK")
+                            if readiness.timeshift_rsync_space_safe
+                            else _("LOW SPACE WARNING")
+                        )
+                        lines.append(
+                            _("Timeshift target: {} ({:.1f} GiB free — {})").format(
+                                readiness.timeshift_target_mount, free_gib, space_tag
+                            )
+                        )
+                    elif readiness.timeshift_target_mount is None:
+                        lines.append(_("Timeshift target: configured drive not mounted"))
                 for w in readiness.warnings:
                     lines.append(f"! {w}")
                 self.backup_snap_label.set_text("\n".join(lines))
@@ -2961,6 +2978,35 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 _done,
                 status_text=_("Inspecting filesystem and snapshot tools..."),
             )
+
+        def _open_timeshift_with_space_guard(self) -> None:
+            r = self._last_snapshot_readiness
+            if r is not None and not r.timeshift_rsync_space_safe:
+                free_bytes = (
+                    r.timeshift_target_free_bytes
+                    if r.timeshift_target_free_bytes is not None
+                    else r.root_free_bytes
+                )
+                target = r.timeshift_target_mount or "/"
+                free_str = (
+                    f"{free_bytes / (1024**3):.1f} GiB" if free_bytes is not None else _("low")
+                )
+                self._confirm_dialog(
+                    _("Low Disk Space Warning — Timeshift RSYNC"),
+                    _(
+                        "Your Timeshift RSYNC target ({}) currently has only {} free "
+                        "(< 30 GiB / 20%).\n\n"
+                        "Creating a Timeshift RSYNC snapshot on a low-space ext4 root partition "
+                        "can fill '/' to 0 B and prevent Ubuntu from booting.\n\n"
+                        "Recommended: select an external ext4 drive in Timeshift Settings or "
+                        "free up disk space first. Open Timeshift anyway?"
+                    ).format(target, free_str),
+                    lambda: self._open_gnome_tool("timeshift"),
+                    confirm_label=_("Open Anyway"),
+                    destructive=True,
+                )
+                return
+            self._open_gnome_tool("timeshift")
 
         def _install_snapshot_tool(self, tool: str) -> None:
             dry_run = self._is_dry_run()
@@ -3053,15 +3099,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 title=_esc(_("Enable opt-in browser cache cleaning by default")),
             )
             self.set_browser_clean.set_active(cfg.enable_browser_cache_clean)
-            self.set_auto_backup = Adw.SwitchRow(
-                title=_esc(_("Auto-backup before major operations")),
-                subtitle=_esc(
-                    _("Checking whether Timeshift or Snapper is fully configured on this host...")
-                ),
-            )
-            self.set_auto_backup.set_subtitle_lines(0)
-            self.set_auto_backup.set_active(False)
-            self.set_auto_backup.set_sensitive(False)
             self.set_output_combo, self._set_output_vals = _make_combo_row(
                 _("Default CLI Output Format"),
                 [("Text (human-readable)", "text"), ("JSON", "json")],
@@ -3078,7 +3115,6 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
             group.add(self.set_dry_run)
             group.add(self.set_browser_clean)
-            group.add(self.set_auto_backup)
             group.add(self.set_output_combo)
             group.add(self.set_backup_dir)
             save_btn = _make_button(_("Save Preferences"), suggested=True)
@@ -3087,58 +3123,15 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             page.add(group)
             return page
 
-        def _refresh_settings_snapshot_gate(self) -> None:
-            def _done(readiness: Any) -> None:
-                cfg = self.controller.get_config()
-                if readiness.any_snapshot_configured:
-                    tools = [
-                        name
-                        for name, ok in (
-                            ("Timeshift", readiness.timeshift_configured),
-                            ("Snapper", readiness.snapper_configured),
-                        )
-                        if ok
-                    ]
-                    self.set_auto_backup.set_sensitive(True)
-                    self.set_auto_backup.set_active(bool(cfg.auto_backup_before_major_ops))
-                    self.set_auto_backup.set_subtitle(
-                        _esc(
-                            _(
-                                "Configured snapshot tool detected ({}) — optional (default OFF)."
-                            ).format(", ".join(tools))
-                        )
-                    )
-                else:
-                    self.set_auto_backup.set_active(False)
-                    self.set_auto_backup.set_sensitive(False)
-                    self.set_auto_backup.set_subtitle(
-                        _esc(
-                            _(
-                                "Disabled until Timeshift (/etc/timeshift/timeshift.json with a "
-                                "configured backup device) or Snapper (/etc/snapper/configs/root) "
-                                "is fully configured on this host."
-                            )
-                        )
-                    )
-
-            self._start_worker(
-                lambda token, _emit: self.controller.load_snapshot_readiness(token=token),
-                _done,
-                status_text=_("Checking snapshot tool configuration..."),
-            )
-
         def _save_settings(self) -> None:
             current = self.controller.get_config()
             fmt_raw = _combo_value(self.set_output_combo, self._set_output_vals, "text")
             backup_dir = self.set_backup_dir.get_text().strip() or None
-            auto_backup_allowed = (
-                self.set_auto_backup.get_sensitive() and self.set_auto_backup.get_active()
-            )
             new_cfg = UniKitConfig(
                 schema_version=current.schema_version,
                 trash_first_deep_clean=current.trash_first_deep_clean,
                 enable_browser_cache_clean=self.set_browser_clean.get_active(),
-                auto_backup_before_major_ops=auto_backup_allowed,
+                auto_backup_before_major_ops=False,
                 persist_battery_charging_mode=current.persist_battery_charging_mode,
                 default_dry_run=self.set_dry_run.get_active(),
                 audit_log_retention_limit=current.audit_log_retention_limit,

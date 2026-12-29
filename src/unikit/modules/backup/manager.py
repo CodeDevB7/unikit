@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -32,6 +33,8 @@ DEFAULT_DOTFILE_CANDIDATES: tuple[str, ...] = (
 SUPPORTED_PACKAGE_SOURCES: tuple[str, ...] = ("apt", "flatpak", "snap")
 ALLOWED_SNAPSHOT_TOOLS: frozenset[str] = frozenset({"timeshift", "snapper"})
 RSYNC_LOW_SPACE_BYTES = 30 * 1024**3
+RSYNC_LOW_SPACE_PERCENT = 20.0
+_DEVICE_UUID_RE = re.compile(r"\A[0-9A-Fa-f-]{4,64}\Z")
 
 
 class BackupError(RuntimeError):
@@ -99,6 +102,9 @@ class SnapshotReadiness:
     timeshift_configured: bool = False
     snapper_configured: bool = False
     any_snapshot_configured: bool = False
+    timeshift_target_mount: str | None = None
+    timeshift_target_free_bytes: int | None = None
+    timeshift_rsync_space_safe: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize snapshot readiness to a JSON-friendly dictionary."""
@@ -118,6 +124,9 @@ class SnapshotReadiness:
             "timeshift_configured": self.timeshift_configured,
             "snapper_configured": self.snapper_configured,
             "any_snapshot_configured": self.any_snapshot_configured,
+            "timeshift_target_mount": self.timeshift_target_mount,
+            "timeshift_target_free_bytes": self.timeshift_target_free_bytes,
+            "timeshift_rsync_space_safe": self.timeshift_rsync_space_safe,
         }
 
 
@@ -316,17 +325,21 @@ class BackupManager:
         self._timeshift_config_path = timeshift_config_path
         self._snapper_root_config_path = snapper_root_config_path
 
-    def _is_timeshift_configured_sync(self) -> bool:
+    def _read_timeshift_config_sync(self) -> tuple[bool, str | None, bool]:
+        """Return (configured, backup_device_uuid, is_btrfs_mode) from timeshift.json."""
         try:
             if not self._timeshift_config_path.is_file():
-                return False
+                return False, None, False
             data = json.loads(self._timeshift_config_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, ValueError):
-            return False
+            return False, None, False
         if not isinstance(data, dict):
-            return False
+            return False, None, False
         uuid = str(data.get("backup_device_uuid", "") or "").strip()
-        return bool(uuid)
+        if not uuid or not _DEVICE_UUID_RE.match(uuid):
+            return False, None, False
+        btrfs_raw = str(data.get("btrfs_mode", "false") or "false").strip().lower()
+        return True, uuid, btrfs_raw == "true"
 
     def _is_snapper_configured_sync(self) -> bool:
         try:
@@ -398,20 +411,59 @@ class BackupManager:
         timeshift_installed = self._runner.which("timeshift") is not None
         snapper_installed = self._runner.which("snapper") is not None
         btrfs_assistant_installed = self._runner.which("btrfs-assistant") is not None
-        timeshift_configured = timeshift_installed and await asyncio.to_thread(
-            self._is_timeshift_configured_sync
+        ts_cfg_ok, ts_uuid, ts_btrfs_mode = (
+            await asyncio.to_thread(self._read_timeshift_config_sync)
+            if timeshift_installed
+            else (False, None, False)
         )
+        timeshift_configured = timeshift_installed and ts_cfg_ok
         snapper_configured = snapper_installed and await asyncio.to_thread(
             self._is_snapper_configured_sync
         )
         any_snapshot_configured = timeshift_configured or snapper_configured
 
         root_free_bytes: int | None = None
+        root_total_bytes: int | None = None
         try:
             usage = await asyncio.to_thread(self._disk_usage, "/")
             root_free_bytes = int(usage.free)
+            root_total_bytes = int(usage.total)
         except OSError:
             root_free_bytes = None
+            root_total_bytes = None
+
+        timeshift_target_mount: str | None = None
+        timeshift_target_free_bytes: int | None = None
+        timeshift_target_total_bytes: int | None = None
+        timeshift_rsync_space_safe = True
+
+        if timeshift_configured and ts_uuid:
+            root_uuid: str | None = None
+            if self._runner.which("findmnt") is not None:
+                ru_res = await self._runner.run(["findmnt", "-no", "UUID", "/"], token=token)
+                if ru_res.returncode == 0 and ru_res.stdout.strip():
+                    root_uuid = ru_res.stdout.strip().splitlines()[0].strip()
+
+            if root_uuid and root_uuid.lower() == ts_uuid.lower():
+                timeshift_target_mount = "/"
+                timeshift_target_free_bytes = root_free_bytes
+                timeshift_target_total_bytes = root_total_bytes
+            elif self._runner.which("findmnt") is not None:
+                tgt_res = await self._runner.run(
+                    ["findmnt", "-no", "TARGET", f"UUID={ts_uuid}"],
+                    token=token,
+                )
+                if tgt_res.returncode == 0 and tgt_res.stdout.strip():
+                    timeshift_target_mount = tgt_res.stdout.strip().splitlines()[0].strip()
+                    try:
+                        t_usage = await asyncio.to_thread(
+                            self._disk_usage, timeshift_target_mount
+                        )
+                        timeshift_target_free_bytes = int(t_usage.free)
+                        timeshift_target_total_bytes = int(t_usage.total)
+                    except OSError:
+                        timeshift_target_free_bytes = None
+                        timeshift_target_total_bytes = None
 
         warnings: list[str] = []
         if is_btrfs and has_ubuntu_btrfs:
@@ -431,12 +483,52 @@ class BackupManager:
                 f"Root filesystem is '{root_fstype}' (not Btrfs). Snapper cannot take native "
                 "snapshots on standard ext4/xfs partitions — use Timeshift (RSYNC mode)."
             )
-            if root_free_bytes is not None and root_free_bytes < RSYNC_LOW_SPACE_BYTES:
-                free_gib = root_free_bytes / (1024**3)
+
+        # Evaluate real RSYNC free space on the configured Timeshift target (or '/' if unconfigured).
+        if timeshift_configured and not ts_btrfs_mode:
+            if timeshift_target_mount is None:
                 warnings.append(
-                    f"Root '/' has only {free_gib:.1f} GiB free (< 30 GiB). Avoid scheduling "
-                    "automatic Timeshift RSYNC snapshots onto '/' itself — store snapshots on a "
-                    "separate/external ext4 drive or disable automatic schedules to prevent filling '/' to 100%."
+                    "Timeshift backup device is not currently mounted — connect your external "
+                    "backup drive before creating or restoring a snapshot."
+                )
+            elif timeshift_target_free_bytes is not None:
+                free_gib = timeshift_target_free_bytes / (1024**3)
+                free_pct = (
+                    (timeshift_target_free_bytes / timeshift_target_total_bytes) * 100.0
+                    if timeshift_target_total_bytes and timeshift_target_total_bytes > 0
+                    else 100.0
+                )
+                if (
+                    timeshift_target_free_bytes < RSYNC_LOW_SPACE_BYTES
+                    or free_pct < RSYNC_LOW_SPACE_PERCENT
+                ):
+                    timeshift_rsync_space_safe = False
+                    if timeshift_target_mount == "/":
+                        warnings.append(
+                            f"LOW DISK SPACE FOR TIMESHIFT RSYNC: Timeshift targets '/' which only "
+                            f"has {free_gib:.1f} GiB ({free_pct:.0f}%) free (< 30 GiB / 20%). "
+                            "Creating an RSYNC snapshot here risks filling '/' to 0 B and breaking "
+                            "boot — point Timeshift to an external ext4 drive or free space first."
+                        )
+                    else:
+                        warnings.append(
+                            f"LOW DISK SPACE ON TIMESHIFT TARGET: '{timeshift_target_mount}' only "
+                            f"has {free_gib:.1f} GiB ({free_pct:.0f}%) free (< 30 GiB / 20%). "
+                            "Free space on the backup drive before creating another RSYNC snapshot."
+                        )
+        elif not is_btrfs and root_free_bytes is not None:
+            free_gib = root_free_bytes / (1024**3)
+            free_pct = (
+                (root_free_bytes / root_total_bytes) * 100.0
+                if root_total_bytes and root_total_bytes > 0
+                else 100.0
+            )
+            if root_free_bytes < RSYNC_LOW_SPACE_BYTES or free_pct < RSYNC_LOW_SPACE_PERCENT:
+                timeshift_rsync_space_safe = False
+                warnings.append(
+                    f"Root '/' has only {free_gib:.1f} GiB ({free_pct:.0f}%) free (< 30 GiB / 20%). "
+                    "Do NOT store Timeshift RSYNC snapshots onto '/' itself (risk of filling '/' "
+                    "to 0 B) — configure Timeshift to save snapshots on an external ext4 drive."
                 )
 
         if timeshift_installed and snapper_installed:
@@ -477,6 +569,9 @@ class BackupManager:
             timeshift_configured=timeshift_configured,
             snapper_configured=snapper_configured,
             any_snapshot_configured=any_snapshot_configured,
+            timeshift_target_mount=timeshift_target_mount,
+            timeshift_target_free_bytes=timeshift_target_free_bytes,
+            timeshift_rsync_space_safe=timeshift_rsync_space_safe,
         )
 
     def install_snapshot_tool_job(
