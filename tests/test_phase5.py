@@ -752,15 +752,32 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     legacy_file = conf_dir / LEGACY_CLEAN_MIC_CONF_FILENAME
     legacy_file.write_text(fl_conf, encoding="utf-8")
 
-    state = {"clean_active": False, "default_source": pci_mic}
+    state = {
+        "clean_active": False,
+        "default_source": pci_mic,
+        "post_restart_polls": 0,
+        "default_set_attempts": 0,
+    }
 
     def _handler(argv: tuple[str, ...]) -> CommandResult:
         if argv[:3] == ("pactl", "list", "short"):
-            rows = [
-                f"10\t{usb_mic}\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED",
-                f"67\t{pci_mic}\tPipeWire\ts32le 2ch 48000Hz\tRUNNING",
-            ]
+            rows = []
+            # Simulate real WirePlumber race: right after restart, clean_mic_source appears
+            # on poll #1 BEFORE WirePlumber finishes enumerating ALSA hardware sources.
+            if state["clean_active"] and state["post_restart_polls"] == 1:
+                state["post_restart_polls"] += 1
+                rows.append(
+                    f"39\t{CLEAN_MIC_NODE_NAME}\tPipeWire\tfloat32le 1ch 48000Hz\tRUNNING"
+                )
+                return CommandResult(0, "\n".join(rows) + "\n", "")
+            rows.extend(
+                [
+                    f"10\t{usb_mic}\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED",
+                    f"67\t{pci_mic}\tPipeWire\ts32le 2ch 48000Hz\tRUNNING",
+                ]
+            )
             if state["clean_active"]:
+                state["post_restart_polls"] += 1
                 rows.append(
                     f"39\t{CLEAN_MIC_NODE_NAME}\tPipeWire\tfloat32le 1ch 48000Hz\tRUNNING"
                 )
@@ -770,11 +787,15 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
         if argv[0].endswith("systemctl") and "restart" in argv:
             has_conf = (conf_dir / CLEAN_MIC_CONF_FILENAME).is_file() or legacy_file.is_file()
             state["clean_active"] = has_conf
+            state["post_restart_polls"] = 1 if has_conf else 0
             if not has_conf:
                 state["default_source"] = pci_mic
             return CommandResult(0, "", "")
         if argv[:2] == ("pactl", "set-default-source"):
-            state["default_source"] = argv[2]
+            state["default_set_attempts"] += 1
+            # Simulate WirePlumber ignoring/overriding the first set-default-source call.
+            if state["default_set_attempts"] >= 2:
+                state["default_source"] = argv[2]
             return CommandResult(0, "", "")
         if argv[0].endswith("gio") and argv[1:3] == ("trash", "--"):
             Path(argv[3]).unlink(missing_ok=True)
@@ -788,7 +809,7 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     backend = AudioMicBackend(
         runner=runner,
         config_dir=conf_dir,
-        settle_attempts=2,
+        settle_attempts=4,
         settle_interval=0.0,
     )
 
@@ -813,6 +834,8 @@ def test_audio_mic_backend_render_inspect_enable_and_trash_revert(tmp_path: Path
     )
     assert applied["ok"] is True
     assert applied["node_active"] is True
+    assert applied["is_default_source"] is True
+    assert state["default_set_attempts"] == 2
     assert not legacy_file.exists()
     managed = conf_dir / CLEAN_MIC_CONF_FILENAME
     assert managed.name == "10-unikit-clean-mic.conf"

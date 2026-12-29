@@ -258,7 +258,7 @@ class AudioMicBackend:
         *,
         runner: CommandRunner | None = None,
         config_dir: Path | None = None,
-        settle_attempts: int = 6,
+        settle_attempts: int = 12,
         settle_interval: float = 0.5,
     ) -> None:
         self._runner: CommandRunner = runner or AsyncSubprocessRunner()
@@ -378,7 +378,21 @@ class AudioMicBackend:
             detail = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
             raise AudioMicError(f"Failed to restart PipeWire services: {sanitize_preview(detail)}")
 
-    async def _wait_for_clean_mic_node(self, *, token: CancellationToken | None) -> bool:
+    async def _wait_for_pipewire_ready(
+        self,
+        target_source: str,
+        *,
+        token: CancellationToken | None,
+    ) -> tuple[bool, bool]:
+        """Wait until both clean_mic_source and the target ALSA hardware mic are registered.
+
+        PipeWire creates `clean_mic_source` immediately from `context.modules`, whereas
+        WirePlumber takes ~1-2s after restart to re-probe ALSA PCI devices and restore
+        saved default-nodes/volumes. Waiting for both + a short settle grace prevents
+        WirePlumber's startup restore from overwriting our gain and default-source calls.
+        """
+        node_ready = False
+        target_ready = False
         for attempt in range(self._settle_attempts):
             if token is not None and token.is_cancelled:
                 raise asyncio.CancelledError("Clean Mic activation check cancelled by user.")
@@ -388,12 +402,18 @@ class AudioMicBackend:
                 timeout_seconds=5.0,
             )
             if res.returncode == 0:
-                _, active = parse_pactl_short_sources(res.stdout)
-                if active:
-                    return True
+                sources, active = parse_pactl_short_sources(res.stdout)
+                node_ready = active
+                target_ready = any(s.name == target_source for s in sources)
+                if node_ready and target_ready:
+                    break
             if attempt + 1 < self._settle_attempts and self._settle_interval > 0:
                 await asyncio.sleep(self._settle_interval)
-        return False
+
+        if node_ready and self._settle_interval > 0:
+            # Allow WirePlumber's async default-nodes / volume state restore to finish.
+            await asyncio.sleep(min(1.0, self._settle_interval * 2))
+        return node_ready, target_ready
 
     async def enable_clean_mic(
         self,
@@ -451,36 +471,60 @@ class AudioMicBackend:
 
         await asyncio.to_thread(_atomic_write_text, target_conf, conf_text, mode=0o644)
         await self._restart_pipewire_user(token=token)
-        node_ready = await self._wait_for_clean_mic_node(token=token)
+        node_ready, _target_ready = await self._wait_for_pipewire_ready(valid_source, token=token)
 
-        if valid_gain is not None:
+        is_default = False
+        if node_ready:
+            for attempt in range(3):
+                if valid_gain is not None:
+                    await self._runner.run(
+                        ["pactl", "set-source-volume", valid_source, f"{valid_gain}%"],
+                        token=token,
+                        timeout_seconds=10.0,
+                    )
+                await self._runner.run(
+                    ["pactl", "set-default-source", CLEAN_MIC_NODE_NAME],
+                    token=token,
+                    timeout_seconds=10.0,
+                )
+                await self._runner.run(
+                    ["pactl", "set-source-volume", CLEAN_MIC_NODE_NAME, "100%"],
+                    token=token,
+                    timeout_seconds=10.0,
+                )
+                def_res = await self._runner.run(
+                    ["pactl", "get-default-source"],
+                    token=token,
+                    timeout_seconds=5.0,
+                )
+                if def_res.returncode == 0 and def_res.stdout.strip() == CLEAN_MIC_NODE_NAME:
+                    is_default = True
+                    break
+                if attempt < 2 and self._settle_interval > 0:
+                    await asyncio.sleep(self._settle_interval)
+        elif valid_gain is not None:
             await self._runner.run(
                 ["pactl", "set-source-volume", valid_source, f"{valid_gain}%"],
                 token=token,
                 timeout_seconds=10.0,
             )
-        if node_ready:
-            await self._runner.run(
-                ["pactl", "set-default-source", CLEAN_MIC_NODE_NAME],
-                token=token,
-                timeout_seconds=10.0,
-            )
-            await self._runner.run(
-                ["pactl", "set-source-volume", CLEAN_MIC_NODE_NAME, "100%"],
-                token=token,
-                timeout_seconds=10.0,
-            )
 
-        msg = (
-            f"Enabled PipeWire WebRTC Clean Mic DSP ('{CLEAN_MIC_NODE_NAME}') for "
-            f"'{valid_source}' (channel={valid_channel.upper()}, {gain_desc})."
-            if node_ready
-            else (
+        if node_ready and is_default:
+            msg = (
+                f"Enabled PipeWire WebRTC Clean Mic DSP ('{CLEAN_MIC_NODE_NAME}') as default input "
+                f"for '{valid_source}' (channel={valid_channel.upper()}, {gain_desc})."
+            )
+        elif node_ready:
+            msg = (
+                f"Enabled PipeWire WebRTC Clean Mic DSP ('{CLEAN_MIC_NODE_NAME}'), but WirePlumber "
+                "kept another default input. Select 'Built-in Mic (Clean DSP)' in Sound Settings."
+            )
+        else:
+            msg = (
                 f"Wrote {target_conf.name} and restarted PipeWire, but '{CLEAN_MIC_NODE_NAME}' "
                 "did not appear yet. Verify 'libpipewire-0.3-modules' & 'libspa-0.2-modules' "
                 "are installed and click Inspect."
             )
-        )
         return {
             "ok": node_ready,
             "dry_run": False,
@@ -489,6 +533,7 @@ class AudioMicBackend:
             "hw_gain_percent": valid_gain,
             "config_path": str(target_conf),
             "node_active": node_ready,
+            "is_default_source": is_default,
             "message": msg,
         }
 
