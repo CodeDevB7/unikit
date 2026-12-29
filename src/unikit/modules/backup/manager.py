@@ -96,6 +96,9 @@ class SnapshotReadiness:
     tips: tuple[str, ...]
     summary: str
     root_free_bytes: int | None = None
+    timeshift_configured: bool = False
+    snapper_configured: bool = False
+    any_snapshot_configured: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize snapshot readiness to a JSON-friendly dictionary."""
@@ -112,6 +115,9 @@ class SnapshotReadiness:
             "tips": list(self.tips),
             "summary": self.summary,
             "root_free_bytes": self.root_free_bytes,
+            "timeshift_configured": self.timeshift_configured,
+            "snapper_configured": self.snapper_configured,
+            "any_snapshot_configured": self.any_snapshot_configured,
         }
 
 
@@ -297,6 +303,8 @@ class BackupManager:
         home_dir: Path | None = None,
         backups_dir: Path | None = None,
         disk_usage_fn: Callable[[str | Path], Any] = shutil.disk_usage,
+        timeshift_config_path: Path = Path("/etc/timeshift/timeshift.json"),
+        snapper_root_config_path: Path = Path("/etc/snapper/configs/root"),
     ) -> None:
         self.engine = engine or UniKitEngine()
         self._runner: CommandRunner = runner or AsyncSubprocessRunner()
@@ -305,6 +313,29 @@ class BackupManager:
         self._home_dir = home_dir or Path.home()
         self._backups_dir = backups_dir
         self._disk_usage = disk_usage_fn
+        self._timeshift_config_path = timeshift_config_path
+        self._snapper_root_config_path = snapper_root_config_path
+
+    def _is_timeshift_configured_sync(self) -> bool:
+        try:
+            if not self._timeshift_config_path.is_file():
+                return False
+            data = json.loads(self._timeshift_config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        uuid = str(data.get("backup_device_uuid", "") or "").strip()
+        return bool(uuid)
+
+    def _is_snapper_configured_sync(self) -> bool:
+        try:
+            if not self._snapper_root_config_path.is_file():
+                return False
+            text = self._snapper_root_config_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return "SUBVOLUME=" in text or bool(text.strip())
 
     async def detect_snapshot_tools(
         self,
@@ -367,6 +398,13 @@ class BackupManager:
         timeshift_installed = self._runner.which("timeshift") is not None
         snapper_installed = self._runner.which("snapper") is not None
         btrfs_assistant_installed = self._runner.which("btrfs-assistant") is not None
+        timeshift_configured = timeshift_installed and await asyncio.to_thread(
+            self._is_timeshift_configured_sync
+        )
+        snapper_configured = snapper_installed and await asyncio.to_thread(
+            self._is_snapper_configured_sync
+        )
+        any_snapshot_configured = timeshift_configured or snapper_configured
 
         root_free_bytes: int | None = None
         try:
@@ -436,6 +474,9 @@ class BackupManager:
             tips=tips,
             summary=summary,
             root_free_bytes=root_free_bytes,
+            timeshift_configured=timeshift_configured,
+            snapper_configured=snapper_configured,
+            any_snapshot_configured=any_snapshot_configured,
         )
 
     def install_snapshot_tool_job(

@@ -48,8 +48,9 @@ This document is the mandatory contract for all AI coding agents and contributor
 - **LTS-Aligned Release Versioning & Automatic Conventional Commit Bumps (MANDATORY):**
   - **Major version (`v1.x.x`, `v2.x.x`, ...) maps 1:1 to each Ubuntu LTS generation:**
     - **`v1.x.x`** -> **Ubuntu 26.04 LTS (GNOME)** (`v1.FEATURES.BUGFIXES`).
-    - **`v2.x.x`** -> **Ubuntu 28.04 LTS (GNOME)** (next LTS generation — **NEVER** bump to `v2.0.0` automatically; create a `lts/26.04` maintenance branch and trigger `workflow_dispatch` with `bump=major` only when targeting 28.04 LTS).
+    - **`v2.x.x`** -> **Ubuntu 28.04 LTS (GNOME)** (next LTS generation — create a `lts/26.04` maintenance branch first, then commit with `lts(28.04): ...` or include `LTS-RELEASE:` in the commit body so `release.yml` automatically bumps to `v2.0.0`).
   - **Commit Prefix Rules (automatically read by `.github/workflows/release.yml`):**
+    - **Next Ubuntu LTS transition -> MUST start with `lts:` or `lts(<YY.04>):`** (or include `LTS-RELEASE:` in commit body) -> automatically bumps **MAJOR (`+v1.0.0`, `MINOR=0, PATCH=0`)**, e.g., `v1.x.x` -> `v2.0.0 (Ubuntu 28.04 LTS)`. Never use `lts:` during the current LTS cycle.
     - **New user-facing feature -> MUST start with `feat:` or `feat(<scope>):`** -> automatically bumps the **middle (FEATURES)** digit (`+v0.1.0`, e.g., `v1.0.1` -> `v1.1.0`, `v1.1.3` -> `v1.2.0`).
     - **Bugfix, safety/security hardening, refactor, perf, chore, or test -> MUST start with `fix:`, `chore:`, `refactor:`, `perf:`, or `test:`** (never `feat:` for bugfixes!) -> automatically bumps the **last (BUGFIXES)** digit (`+v0.0.1`, e.g., `v1.1.0` -> `v1.1.1`).
     - **Docs-only updates (`README.md`, `AGENTS.md`, `docs/**`) -> use `docs:`** -> skipped by `paths-ignore`, no redundant release created.

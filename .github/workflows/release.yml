@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump mode ('auto' inspects commits: feat -> +0.1.0, fix/chore -> +0.0.1; use 'major' ONLY for next Ubuntu LTS)"
+        description: "Version bump mode ('auto' inspects commits: lts/LTS-RELEASE -> +1.0.0, feat -> +0.1.0, fix/chore -> +0.0.1)"
         required: false
         default: "auto"
         type: choice
@@ -85,7 +85,11 @@ jobs:
             EFFECTIVE_BUMP="$BUMP_TYPE"
             if [ "$EFFECTIVE_BUMP" = "auto" ]; then
               COMMITS=$(git log "${LATEST_TAG}..HEAD" --pretty=format:%s || true)
-              if printf '%s\n' "$COMMITS" | grep -qE '^feat(\([^)]+\))?!?:'; then
+              COMMIT_BODIES=$(git log "${LATEST_TAG}..HEAD" --pretty=format:%B || true)
+              if printf '%s\n' "$COMMITS" | grep -qE '^lts(\([^)]+\))?!?:|^LTS-RELEASE:' \
+                || printf '%s\n' "$COMMIT_BODIES" | grep -qE '^LTS-RELEASE:'; then
+                EFFECTIVE_BUMP="major"
+              elif printf '%s\n' "$COMMITS" | grep -qE '^feat(\([^)]+\))?!?:'; then
                 EFFECTIVE_BUMP="minor"
               else
                 EFFECTIVE_BUMP="patch"

@@ -158,7 +158,7 @@ unikit --help       # Full CLI help (alias: ukit)
 - **Background Upgrade Resilience:** Daemon APT transactions use `-o DPkg::Lock::Timeout=120`, `NEEDRESTART_SUSPEND=1`, and `/etc/needrestart/conf.d/99-unikit.conf` so concurrent `unattended-upgrades` or `needrestart` hooks never interrupt active operations.
 - **Trash-first & Reversible:** User-space cleanup always moves files to Trash (`gio trash --`), browser/desktop overrides create automatic backups before modifying `~/.local/share/applications/` or `user.js`, DNS uses a single drop-in (`/etc/systemd/resolved.conf.d/99-unikit-dns.conf`), and Snap removal is reversible via `99-unikit-nosnap.pref` while preserving `~/snap`.
 - **Native Ubuntu GNOME UI:** The GTK 4 + libadwaita GUI uses standard Adwaita widgets with zero hardcoded stylesheets so Ubuntu Yaru Light/Dark themes, accent colors, and GNOME Wayland integration work natively, with automatic live status refresh whenever you switch sidebar pages or sub-tabs.
-- **Verified in CI:** Backed by **151 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 9-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
+- **Verified in CI:** Backed by **152 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 9-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
 
 ## Project Documentation
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, English-only app standard, and security guardrails.

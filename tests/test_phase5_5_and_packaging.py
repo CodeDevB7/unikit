@@ -644,6 +644,56 @@ def test_waydroid_storage_inspect_open_and_grant_cli(
     assert json.loads(capsys.readouterr().out)["dry_run"] is True
 
 
+def test_auto_backup_defaults_off_and_snapshot_configured_detection(tmp_path: Path) -> None:
+    """Auto-backup defaults OFF and snapshot readiness requires real host config files."""
+    from unikit.modules.backup import BackupManager
+
+    assert UniKitConfig().auto_backup_before_major_ops is False
+
+    engine, _ = _make_engine(tmp_path)
+    ts_cfg = tmp_path / "timeshift.json"
+    sn_cfg = tmp_path / "snapper-root"
+    runner = _FakeRunner(
+        binaries={"findmnt", "timeshift", "snapper"},
+        handler=lambda argv: (
+            CommandResult(0, "ext4 rw\n", "") if argv[0] == "findmnt" else CommandResult(0, "", "")
+        ),
+    )
+    mgr = BackupManager(
+        engine=engine,
+        runner=runner,
+        timeshift_config_path=ts_cfg,
+        snapper_root_config_path=sn_cfg,
+    )
+
+    # 1. Installed binaries without config files -> NOT configured.
+    st_unconf = asyncio.run(mgr.inspect_snapshot_readiness())
+    assert st_unconf.timeshift_installed is True
+    assert st_unconf.timeshift_configured is False
+    assert st_unconf.snapper_configured is False
+    assert st_unconf.any_snapshot_configured is False
+
+    # 2. Empty backup_device_uuid in timeshift.json -> still NOT configured.
+    ts_cfg.write_text('{"backup_device_uuid": ""}\n', encoding="utf-8")
+    st_empty = asyncio.run(mgr.inspect_snapshot_readiness())
+    assert st_empty.timeshift_configured is False
+    assert st_empty.any_snapshot_configured is False
+
+    # 3. Valid Timeshift UUID -> configured!
+    ts_cfg.write_text('{"backup_device_uuid": "1111-2222-3333"}\n', encoding="utf-8")
+    st_ts = asyncio.run(mgr.inspect_snapshot_readiness())
+    assert st_ts.timeshift_configured is True
+    assert st_ts.any_snapshot_configured is True
+
+    # 4. Snapper root config -> configured!
+    ts_cfg.unlink()
+    sn_cfg.write_text('SUBVOLUME="/"\nFSTYPE="btrfs"\n', encoding="utf-8")
+    st_sn = asyncio.run(mgr.inspect_snapshot_readiness())
+    assert st_sn.timeshift_configured is False
+    assert st_sn.snapper_configured is True
+    assert st_sn.any_snapshot_configured is True
+
+
 # --- E. Phase 6: Debian Packaging, CI Workflow & VM Checklist Validation ---
 
 
@@ -707,6 +757,7 @@ def test_debian_packaging_ci_and_vm_checklist_consistency() -> None:
     assert "dpkg-buildpackage" in release_text
     assert "Ubuntu ${LTS_VERSION} LTS" in release_text
     assert "^feat(\\([^)]+\\))?!?:" in release_text
+    assert "^lts(\\([^)]+\\))?!?:" in release_text
 
     bug_tpl = REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.md"
     assert bug_tpl.is_file()

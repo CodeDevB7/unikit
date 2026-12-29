@@ -185,7 +185,7 @@ class UniKitConfig:
     schema_version: int = CURRENT_SCHEMA_VERSION
     trash_first_deep_clean: bool = True
     enable_browser_cache_clean: bool = False
-    auto_backup_before_major_ops: bool = True
+    auto_backup_before_major_ops: bool = False
     persist_battery_charging_mode: bool = True
     default_dry_run: bool = False
     audit_log_retention_limit: int = 500
