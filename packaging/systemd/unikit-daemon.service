@@ -1,0 +1,15 @@
+[Unit]
+Description=UniKit Privileged System Daemon
+Documentation=https://github.com/CodeDevB7/unikit
+
+[Service]
+Type=dbus
+BusName=org.unikit.Daemon
+ExecStart=/usr/bin/python3 -m unikit.daemon
+User=root
+LogsDirectory=unikit
+LogsDirectoryMode=0750
+UMask=0027
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true

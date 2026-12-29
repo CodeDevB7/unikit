@@ -1,0 +1,46 @@
+Source: unikit
+Section: utils
+Priority: optional
+Maintainer: CodeDevB7 <CodeDevB7@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-python3,
+ pybuild-plugin-pyproject,
+ python3-all,
+ python3-setuptools
+Standards-Version: 4.7.0
+Homepage: https://github.com/CodeDevB7/unikit
+Rules-Requires-Root: no
+
+Package: unikit
+Architecture: all
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+ libglib2.0-bin,
+ policykit-1 | polkitd,
+ python3-apt,
+ python3-dbus-next
+Recommends:
+ python3-gi,
+ gir1.2-gtk-4.0,
+ gir1.2-adw-1,
+ switcheroo-control,
+ vainfo
+Suggests:
+ flatpak,
+ mokutil,
+ network-manager,
+ snapd,
+ timeshift,
+ ubuntu-drivers-common,
+ waydroid,
+ zerotier-one
+Description: Native Ubuntu (GNOME / GTK 4) system management suite
+ UniKit brings Windows/macOS-level simplicity exclusively to Ubuntu
+ (GNOME / Wayland-first) without taking control away from Linux users.
+ It provides a unified app manager (APT, Flatpak, Snap, AppImage),
+ 3-stage Safe Cleaner, GPU/media VA-API acceleration wizard, Gaming setup
+ (Steam & Lutris), Lenovo power and battery modes, Global Private DNS
+ (DoT), and Waydroid/ZeroTier/Proton VPN/Virt-Manager helpers powered by
+ a single async Core and a PolicyKit-protected D-Bus daemon.

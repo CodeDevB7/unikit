@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=UniKit
+GenericName=System Management Suite
+Comment=Manage apps, clean safely, configure GPU/media acceleration, laptop power, and network tools on Ubuntu (GNOME)
+Exec=unikit-gui
+Icon=org.unikit.app
+Terminal=false
+Categories=System;Settings;GTK;GNOME;
+Keywords=unikit;ubuntu;gnome;cleaner;uninstall;gpu;nvidia;vaapi;lenovo;battery;waydroid;zerotier;dns;toolkit;
+StartupNotify=true

@@ -1,0 +1,134 @@
+name: UniKit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Ruff Lint & Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev and D-Bus dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,dbus]"
+
+      - name: Run Ruff linter
+        run: ruff check .
+
+      - name: Run unit tests
+        run: pytest -v
+
+  deb-package:
+    name: Build .deb & GTK 4 GUI Smoke Test
+    runs-on: ubuntu-24.04
+    needs: lint-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Debian build tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debhelper \
+            dh-python \
+            dpkg-dev \
+            pybuild-plugin-pyproject \
+            python3-all \
+            python3-setuptools
+
+      - name: Stage Debian metadata and build .deb
+        run: |
+          cp -r packaging/debian debian
+          chmod +x debian/rules debian/postinst debian/postrm
+          dpkg-buildpackage -us -uc -b --no-check-builddeps
+
+      - name: Inspect built package contents
+        run: |
+          mkdir -p dist-deb
+          cp ../*.deb dist-deb/
+          ls -la dist-deb/*.deb
+          dpkg-deb --contents dist-deb/*.deb
+
+      - name: Install .deb and run headless GTK 4 + libadwaita GUI smoke test
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            ./dist-deb/unikit_*.deb \
+            python3-gi \
+            gir1.2-gtk-4.0 \
+            gir1.2-adw-1 \
+            xvfb
+          unikit --version
+          ukit --version
+          GTK_A11Y=none GSK_RENDERER=cairo xvfb-run -a /usr/bin/python3 - <<'PY' 2>gtk_smoke.err
+          import traceback
+          import gi
+          gi.require_version("Gtk", "4.0")
+          gi.require_version("Adw", "1")
+          from gi.repository import Adw, Gio, GLib
+          from unikit.interfaces.gui.controller import GuiController, SIDEBAR_PAGES
+          from unikit.interfaces.gui.window import create_main_window
+
+          app = Adw.Application(
+              application_id="org.unikit.ci.smoke",
+              flags=Gio.ApplicationFlags.NON_UNIQUE,
+          )
+          visited = []
+          errors = []
+
+          def on_activate(a):
+              try:
+                  win = create_main_window(GuiController(), application=a)
+                  win.present()
+                  for item in SIDEBAR_PAGES:
+                      win.select_page(item.id)
+                      assert win.page_stack.get_visible_child_name() == item.id, item.id
+                      visited.append(item.id)
+                  win.select_page("apps")
+                  for sub in ("installed", "sources", "browsers"):
+                      win.apps_stack.set_visible_child_name(sub)
+                      assert win.apps_stack.get_visible_child_name() == sub
+                  win.select_page("integrations")
+                  for sub in ("dns", "waydroid", "zerotier", "protonvpn", "virtmanager"):
+                      win.integ_stack.set_visible_child_name(sub)
+                      assert win.integ_stack.get_visible_child_name() == sub
+                  GLib.timeout_add(150, lambda: (win.close(), a.quit(), False)[-1])
+              except Exception:
+                  errors.append(traceback.format_exc())
+                  a.quit()
+
+          app.connect("activate", on_activate)
+          rc = app.run([])
+          if errors:
+              raise RuntimeError("GTK 4 smoke test raised:\n" + "\n".join(errors))
+          assert rc == 0, f"Unexpected exit code: {rc}"
+          assert len(visited) == len(SIDEBAR_PAGES), visited
+          print(f"GTK 4 + libadwaita smoke test PASSED across {len(visited)} pages: {visited}")
+          PY
+          cat gtk_smoke.err
+          if grep -qE "Failed to set text|Traceback|CRITICAL" gtk_smoke.err; then
+            echo "GTK 4 smoke test emitted markup/critical warnings!" >&2
+            exit 1
+          fi
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unikit-deb
+          path: dist-deb/*.deb
+          retention-days: 14

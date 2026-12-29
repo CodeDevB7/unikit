@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl stop unikit-daemon.service >/dev/null 2>&1 || true
+        systemctl daemon-reload || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+fi
+
+if [ "$1" = "purge" ]; then
+    if [ -d /var/log/unikit ]; then
+        find /var/log/unikit -type f -delete || true
+        rmdir /var/log/unikit 2>/dev/null || true
+    fi
+fi
+
+#DEBHELPER#
+exit 0

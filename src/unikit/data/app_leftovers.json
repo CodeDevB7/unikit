@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "note": "Curated mapping for Safe Deep-Clean. Items are moved to Trash by default instead of permanent deletion.",
+  "apps": {
+    "firefox": {
+      "display_name": "Mozilla Firefox",
+      "paths": [
+        "~/.mozilla/firefox",
+        "~/.cache/mozilla/firefox"
+      ],
+      "warning": "Removes local profiles, bookmarks, and extensions if not synced to a Firefox Account."
+    },
+    "google-chrome": {
+      "display_name": "Google Chrome",
+      "paths": [
+        "~/.config/google-chrome",
+        "~/.cache/google-chrome"
+      ],
+      "warning": "Removes local Chrome profiles, bookmarks, and extensions."
+    },
+    "chromium": {
+      "display_name": "Chromium",
+      "paths": [
+        "~/.config/chromium",
+        "~/.cache/chromium"
+      ],
+      "warning": "Removes local Chromium profiles, bookmarks, and extensions."
+    },
+    "brave": {
+      "display_name": "Brave Browser",
+      "paths": [
+        "~/.config/BraveSoftware/Brave-Browser",
+        "~/.cache/BraveSoftware/Brave-Browser"
+      ],
+      "warning": "Removes local Brave profiles, bookmarks, extensions, and Rewards/Sync local state."
+    },
+    "vlc": {
+      "display_name": "VLC Media Player",
+      "paths": [
+        "~/.config/vlc",
+        "~/.local/share/vlc",
+        "~/.cache/vlc"
+      ],
+      "warning": "Removes VLC preferences and playback history."
+    },
+    "gimp": {
+      "display_name": "GIMP",
+      "paths": [
+        "~/.config/GIMP",
+        "~/.cache/gimp"
+      ],
+      "warning": "Removes custom brushes, user plugins, and GIMP preferences."
+    },
+    "code": {
+      "display_name": "Visual Studio Code",
+      "paths": [
+        "~/.config/Code",
+        "~/.vscode"
+      ],
+      "warning": "Removes local settings and installed extensions."
+    },
+    "obs-studio": {
+      "display_name": "OBS Studio",
+      "paths": [
+        "~/.config/obs-studio"
+      ],
+      "warning": "Removes OBS Studio scene collections, profiles, and streaming settings."
+    },
+    "lutris": {
+      "display_name": "Lutris",
+      "paths": [
+        "~/.config/lutris",
+        "~/.cache/lutris",
+        "~/.local/share/lutris"
+      ],
+      "warning": "Removes Lutris settings, Wine/DXVK runner caches, and the local game database (games stored in external folders remain untouched)."
+    },
+    "discord": {
+      "display_name": "Discord",
+      "paths": [
+        "~/.config/discord",
+        "~/.cache/discord"
+      ],
+      "warning": "Removes local Discord cache and login session (you will need to sign in again)."
+    }
+  }
+}

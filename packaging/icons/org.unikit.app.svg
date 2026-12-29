@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Custom UniKit Application Icon — Licensed under GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E95420"/>
+      <stop offset="100%" stop-color="#77216F"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#F6F5F4" stop-opacity="0.92"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="12" y="12" width="104" height="104" rx="22" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- Stylized U + modular control sliders motif -->
+  <path d="M36 34 h14 v34 c0 10 6 16 14 16 s14 -6 14 -16 V34 h14 v35 c0 18 -12 29 -28 29 s-28 -11 -28 -29 Z" fill="url(#panel)"/>
+  <circle cx="64" cy="44" r="7" fill="#FFFFFF"/>
+  <rect x="44" y="102" width="40" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.85"/>
+</svg>

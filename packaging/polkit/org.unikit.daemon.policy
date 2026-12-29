@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>UniKit</vendor>
+  <vendor_url>https://github.com/CodeDevB7/unikit</vendor_url>
+
+  <action id="org.unikit.daemon.manage-packages">
+    <description>Manage system packages with UniKit</description>
+    <message>Administrator authentication is required to remove or manage system packages.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.clean-system">
+    <description>Clean system caches and logs with UniKit</description>
+    <message>Administrator authentication is required to clean package caches or system logs.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.manage-gpu">
+    <description>Change GPU driver or system GPU profile with UniKit</description>
+    <message>Administrator authentication is required to change the GPU driver or system GPU profile.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.manage-media">
+    <description>Install media codecs and hardware acceleration drivers with UniKit</description>
+    <message>Administrator authentication is required to install media codecs or hardware acceleration drivers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.manage-power">
+    <description>Change laptop power profile or battery charging mode with UniKit</description>
+    <message>Administrator authentication is required to change the laptop power profile or battery charging mode.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.manage-network">
+    <description>Configure Global Private DNS, ZeroTier, Waydroid firewall, or VPN kill-switch with UniKit</description>
+    <message>Administrator authentication is required to update system DNS, network, or firewall settings.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.unikit.daemon.repair-system">
+    <description>Run system repair actions with UniKit</description>
+    <message>Administrator authentication is required to run system package repairs.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

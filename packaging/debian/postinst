@@ -1,0 +1,28 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if [ -d /etc/systemd/resolved.conf.d ]; then
+        chmod 0755 /etc/systemd/resolved.conf.d || true
+        if [ -f /etc/systemd/resolved.conf.d/99-unikit-dns.conf ]; then
+            chmod 0644 /etc/systemd/resolved.conf.d/99-unikit-dns.conf || true
+        fi
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl reload dbus.service >/dev/null 2>&1 || true
+        systemctl try-restart unikit-daemon.service >/dev/null 2>&1 || true
+        if [ -f /etc/systemd/resolved.conf.d/99-unikit-dns.conf ]; then
+            systemctl restart systemd-resolved >/dev/null 2>&1 || true
+        fi
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+fi
+
+#DEBHELPER#
+exit 0

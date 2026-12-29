@@ -1,0 +1,56 @@
+"""Core engine, events, configuration, audit log, and D-Bus client."""
+
+from unikit.core.audit import AuditEntry, AuditLogger
+from unikit.core.config import (
+    CURRENT_SCHEMA_VERSION,
+    ConfigError,
+    ConfigFormat,
+    ConfigFormatError,
+    ConfigManager,
+    ConfigParseError,
+    ConfigValidationError,
+    OutputFormat,
+    UniKitConfig,
+    XDGPaths,
+    detect_config_format,
+    get_config_path,
+    get_xdg_paths,
+    load_config,
+    parse_config,
+    resolve_config_path,
+    save_config,
+    serialize_config,
+    validate_config,
+    validate_config_data,
+)
+from unikit.core.engine import UniKitEngine
+from unikit.core.events import CancellationToken, JobStatus, ProgressEvent
+
+__all__ = [
+    "CURRENT_SCHEMA_VERSION",
+    "AuditEntry",
+    "AuditLogger",
+    "CancellationToken",
+    "ConfigError",
+    "ConfigFormat",
+    "ConfigFormatError",
+    "ConfigManager",
+    "ConfigParseError",
+    "ConfigValidationError",
+    "JobStatus",
+    "OutputFormat",
+    "ProgressEvent",
+    "UniKitConfig",
+    "UniKitEngine",
+    "XDGPaths",
+    "detect_config_format",
+    "get_config_path",
+    "get_xdg_paths",
+    "load_config",
+    "parse_config",
+    "resolve_config_path",
+    "save_config",
+    "serialize_config",
+    "validate_config",
+    "validate_config_data",
+]

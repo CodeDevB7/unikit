@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unikit"
+version = "1.0.0"
+description = "Native Ubuntu (GNOME / GTK 4) System Management Suite (Wayland-first)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "GPL-3.0-or-later" }
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/CodeDevB7/unikit"
+Repository = "https://github.com/CodeDevB7/unikit"
+
+[project.optional-dependencies]
+cli = ["typer>=0.12.0", "rich>=13.7.0"]
+tui = ["textual>=0.80.0"]
+dbus = ["dbus-next>=0.2.3"]
+# For production on Ubuntu, prefer system GTK 4 + libadwaita bindings
+# (python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1) from APT so the GUI inherits
+# native Ubuntu Yaru / Adwaita Light and Dark themes seamlessly.
+gui = ["PyGObject>=3.46.0"]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0", "ruff>=0.6.0"]
+
+[project.scripts]
+unikit = "unikit.main:main"
+ukit = "unikit.main:main"
+unikit-gui = "unikit.interfaces.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+unikit = ["data/*.json", "data/*.svg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

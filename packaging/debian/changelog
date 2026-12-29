@@ -1,0 +1,19 @@
+unikit (1.0.0-1) noble; urgency=medium
+
+  * Initial UniKit 1.0.0 release package exclusively for Ubuntu (GNOME / Wayland-first):
+    - Native GTK 4 + libadwaita GUI (`unikit-gui`) inheriting Ubuntu Yaru Light/Dark.
+    - Single async Core with XDG config validation, JSONL audit log, and
+      PolicyKit-protected privileged D-Bus daemon (`org.unikit.Daemon`).
+    - Unified App Manager (APT, Flatpak, Snap, AppImage), official Ubuntu
+      Flatpak + GNOME Software + Flathub wizard, reversible Snap removal/restore
+      (`99-unikit-nosnap.pref`, preserving `~/snap`), and official Browser
+      installer (Firefox Mozilla APT, Google Chrome, Brave, Chromium Flathub).
+    - 3-stage Safe Cleaner (including browser caches & broken Timeshift/Snapper
+      snapshots), System Doctor, and JSON Backup/Restore + Timeshift/Snapper setup.
+    - GPU Driver Switcher, Intel/NVIDIA VA-API & Ubuntu Multimedia Codecs,
+      Browser VA-API acceleration, Wayland Per-App Offload, Gaming setup
+      (Steam, Lutris, 32-bit Vulkan, Hybrid GPU Optimus), and Lenovo Power/Battery.
+    - Global Private DNS (DoT), Waydroid (+ ARM64/ARM32 libhoudini/libndk
+      translation), ZeroTier, Proton VPN WireGuard import, and Virt-Manager KVM setup.
+
+ -- CodeDevB7 <CodeDevB7@users.noreply.github.com>  Tue, 29 Dec 2026 10:15:00 +0700

@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.unikit.Daemon
+Exec=/bin/false
+User=root
+SystemdService=unikit-daemon.service

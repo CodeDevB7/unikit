@@ -1,0 +1,8 @@
+packaging/desktop/org.unikit.app.desktop usr/share/applications/
+packaging/icons/org.unikit.app.svg usr/share/icons/hicolor/scalable/apps/
+packaging/icons/org.unikit.app.svg usr/share/pixmaps/
+packaging/dbus/org.unikit.Daemon.conf usr/share/dbus-1/system.d/
+packaging/dbus/org.unikit.Daemon.service usr/share/dbus-1/system-services/
+packaging/polkit/org.unikit.daemon.policy usr/share/polkit-1/actions/
+packaging/systemd/unikit-daemon.service lib/systemd/system/
+packaging/needrestart/99-unikit.conf etc/needrestart/conf.d/
