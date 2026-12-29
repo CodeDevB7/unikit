@@ -45,10 +45,14 @@ This document is the mandatory contract for all AI coding agents and contributor
 - **Native Ubuntu GNOME GUI:** Use system GTK 4 + libadwaita packages (`python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1` from Ubuntu APT) with zero hardcoded color CSS so Ubuntu Yaru Light/Dark theming integrates natively. Auto-refresh live read-only status when navigating sidebar pages and inner `Adw.ViewStack` sub-tabs via a latest-wins queue.
 
 ## 5. Workflow, Versioning & Testing
-- **LTS-Aligned Release Versioning (MANDATORY):**
+- **LTS-Aligned Release Versioning & Automatic Conventional Commit Bumps (MANDATORY):**
   - **Major version (`v1.x.x`, `v2.x.x`, ...) maps 1:1 to each Ubuntu LTS generation:**
-    - **`v1.x.x`** -> **Ubuntu 26.04 LTS (GNOME)** (all bugfixes and feature updates for 26.04 LTS increment only `MINOR` or `PATCH`, e.g., `v1.0.6`, `v1.1.0`).
-    - **`v2.x.x`** -> **Ubuntu 28.04 LTS (GNOME)** (next LTS generation — never bump to `v2.0.0` while targeting 26.04 LTS; create a `lts/26.04` maintenance branch before starting `v2.0.0`).
+    - **`v1.x.x`** -> **Ubuntu 26.04 LTS (GNOME)** (`v1.FEATURES.BUGFIXES`).
+    - **`v2.x.x`** -> **Ubuntu 28.04 LTS (GNOME)** (next LTS generation — **NEVER** bump to `v2.0.0` automatically; create a `lts/26.04` maintenance branch and trigger `workflow_dispatch` with `bump=major` only when targeting 28.04 LTS).
+  - **Commit Prefix Rules (automatically read by `.github/workflows/release.yml`):**
+    - **New user-facing feature -> MUST start with `feat:` or `feat(<scope>):`** -> automatically bumps the **middle (FEATURES)** digit (`+v0.1.0`, e.g., `v1.0.1` -> `v1.1.0`, `v1.1.3` -> `v1.2.0`).
+    - **Bugfix, safety/security hardening, refactor, perf, chore, or test -> MUST start with `fix:`, `chore:`, `refactor:`, `perf:`, or `test:`** (never `feat:` for bugfixes!) -> automatically bumps the **last (BUGFIXES)** digit (`+v0.0.1`, e.g., `v1.1.0` -> `v1.1.1`).
+    - **Docs-only updates (`README.md`, `AGENTS.md`, `docs/**`) -> use `docs:`** -> skipped by `paths-ignore`, no redundant release created.
   - Keep `.github/workflows/release.yml` stamping the release title with `(Ubuntu <LTS> LTS)` and matching `.deb` package versions to the release tag.
 - Work incrementally following `docs/ROADMAP_TASKS.md` (1 task = 1 focused change).
 - **NEVER** execute destructive commands, switch GPU drivers, modify DNS/firewall, or write to real `sysfs` on the host during development. Write mocked unit tests with `pytest` in `tests/`.

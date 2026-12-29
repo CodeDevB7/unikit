@@ -12,11 +12,12 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump type (keep 'patch' or 'minor' for current LTS; use 'major' only for the next Ubuntu LTS)"
+        description: "Version bump mode ('auto' inspects commits: feat -> +0.1.0, fix/chore -> +0.0.1; use 'major' ONLY for next Ubuntu LTS)"
         required: false
-        default: "patch"
+        default: "auto"
         type: choice
         options:
+          - auto
           - patch
           - minor
           - major
@@ -52,7 +53,7 @@ jobs:
           pytest -v
 
   build-and-release:
-    name: Build .deb & Auto Release (+v0.0.1)
+    name: Build .deb & Auto Release (Conventional Commits)
     runs-on: ubuntu-24.04
     needs: lint-and-test
     steps:
@@ -64,7 +65,7 @@ jobs:
       - name: Compute next LTS-aligned version tag
         id: version
         env:
-          BUMP_TYPE: ${{ inputs.bump || 'patch' }}
+          BUMP_TYPE: ${{ inputs.bump || 'auto' }}
         run: |
           set -euo pipefail
           git fetch --tags --force
@@ -80,7 +81,18 @@ jobs:
             fi
             BASE="${LATEST_TAG#v}"
             IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
-            case "$BUMP_TYPE" in
+
+            EFFECTIVE_BUMP="$BUMP_TYPE"
+            if [ "$EFFECTIVE_BUMP" = "auto" ]; then
+              COMMITS=$(git log "${LATEST_TAG}..HEAD" --pretty=format:%s || true)
+              if printf '%s\n' "$COMMITS" | grep -qE '^feat(\([^)]+\))?!?:'; then
+                EFFECTIVE_BUMP="minor"
+              else
+                EFFECTIVE_BUMP="patch"
+              fi
+            fi
+
+            case "$EFFECTIVE_BUMP" in
               major)
                 MAJOR=$((MAJOR + 1))
                 MINOR=0
@@ -97,6 +109,7 @@ jobs:
             NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
           else
             MAJOR=1
+            EFFECTIVE_BUMP="initial"
             NEW_VERSION="1.0.0"
           fi
 
@@ -105,7 +118,7 @@ jobs:
           LTS_VERSION="${LTS_YEAR}.04"
 
           NEW_TAG="v${NEW_VERSION}"
-          echo "Latest tag: ${LATEST_TAG:-none} -> Next release: ${NEW_TAG} (Ubuntu ${LTS_VERSION} LTS)"
+          echo "Latest tag: ${LATEST_TAG:-none} (bump=${EFFECTIVE_BUMP}) -> Next release: ${NEW_TAG} (Ubuntu ${LTS_VERSION} LTS)"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
