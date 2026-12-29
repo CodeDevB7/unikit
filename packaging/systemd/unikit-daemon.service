@@ -10,6 +10,9 @@ User=root
 LogsDirectory=unikit
 LogsDirectoryMode=0750
 UMask=0027
-ProtectHome=read-only
+# /home must allow PolicyKit-authorized, symlink-guarded POSIX ACL updates
+# on ~/.local/share/waydroid/data/media (ProtectHome=read-only causes EROFS).
+ProtectHome=no
+ReadOnlyPaths=/root
 PrivateTmp=true
 NoNewPrivileges=true
