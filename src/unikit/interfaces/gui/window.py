@@ -2071,9 +2071,14 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             prof_group.add(_make_button_box([prof_btn]))
             page.add(prof_group)
 
-            bat_group = Adw.PreferencesGroup(
-                title=_("Lenovo Battery Charging Mode"),
-                description=_("Mutually exclusive modes for supported Lenovo IdeaPad/Legion and ThinkPad laptops."),
+            self.battery_group = Adw.PreferencesGroup(
+                title=_esc(_("Lenovo Battery Charging Mode")),
+                description=_esc(
+                    _(
+                        "Mutually exclusive modes for supported Lenovo IdeaPad/Legion "
+                        "and ThinkPad laptops."
+                    )
+                ),
             )
             self.battery_mode_combo, self._battery_mode_vals = _make_combo_row(
                 _("Charging Mode"),
@@ -2090,8 +2095,8 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self.battery_persist.set_active(
                 self.controller.get_config().persist_battery_charging_mode
             )
-            bat_group.add(self.battery_mode_combo)
-            bat_group.add(self.battery_persist)
+            self.battery_group.add(self.battery_mode_combo)
+            self.battery_group.add(self.battery_persist)
             dualboot_note = _make_info_card(
                 _(
                     "Dual-boot tip: Lenovo charging modes sync with Windows (Lenovo Vantage) "
@@ -2099,11 +2104,12 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     "made in Windows (disable Windows Fast Startup for best consistency)."
                 )
             )
-            bat_group.add(dualboot_note)
+            self.battery_group.add(dualboot_note)
             bat_btn = _make_button(_("Apply Battery Mode"), suggested=True)
             bat_btn.connect("clicked", lambda _b: self._apply_battery_mode())
-            bat_group.add(_make_button_box([bat_btn]))
-            page.add(bat_group)
+            self.battery_group.add(_make_button_box([bat_btn]))
+            self.battery_group.set_visible(False)
+            page.add(self.battery_group)
             return page
 
         def _refresh_power(self) -> None:
@@ -2159,10 +2165,35 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         )
                     )
                 self.power_status_label.set_text("\n".join(lines))
+
+                profile_label_map = {
+                    "low-power": _("Low Power / Power Saver"),
+                    "balanced": _("Balanced"),
+                    "performance": _("Performance"),
+                }
+                if st.available_profiles:
+                    prof_vals = [p.value for p in st.available_profiles]
+                    prof_labels = [profile_label_map.get(v, v) for v in prof_vals]
+                    self._power_profile_vals = prof_vals
+                    self.power_profile_combo.set_model(Gtk.StringList.new(prof_labels))
                 if st.current_profile:
                     _set_combo_value(
-                        self.power_profile_combo, self._power_profile_vals, st.current_profile.value
+                        self.power_profile_combo,
+                        self._power_profile_vals,
+                        st.current_profile.value,
                     )
+
+                self.battery_group.set_visible(bool(st.battery_controls_supported))
+                mode_label_map = {
+                    "normal": _("Normal (Charge to 100%)"),
+                    "conservation": _("Conservation Mode (~60% Plugged-In Limit)"),
+                    "rapid": _("Rapid Charge"),
+                }
+                if st.supported_charging_modes:
+                    mode_vals = [m.value for m in st.supported_charging_modes]
+                    mode_labels = [mode_label_map.get(v, v) for v in mode_vals]
+                    self._battery_mode_vals = mode_vals
+                    self.battery_mode_combo.set_model(Gtk.StringList.new(mode_labels))
                 if st.current_charging_mode:
                     _set_combo_value(
                         self.battery_mode_combo,
