@@ -406,6 +406,16 @@ def test_gnome_tool_launcher_enforces_whitelist_and_binary_presence() -> None:
     assert fallback_launcher.launch("software") == ("snap-store",)
     assert fallback_spawned == [("snap-store",)]
 
+    # Verify Ubuntu 26.04 LTS Resources (`resources`) fallback when gnome-system-monitor is absent.
+    res_spawned: list[tuple[str, ...]] = []
+    res_launcher = GnomeToolLauncher(
+        which_fn=lambda name: f"/usr/bin/{name}" if name == "resources" else None,
+        spawn_fn=lambda argv: res_spawned.append(argv),
+    )
+    assert res_launcher.is_available("system-monitor") is True
+    assert res_launcher.launch("system-monitor") == ("resources",)
+    assert res_spawned == [("resources",)]
+
 
 def test_gui_controller_wizard_state_and_missing_gtk4_fallback(
     tmp_path: Path,

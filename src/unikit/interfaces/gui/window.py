@@ -32,7 +32,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
-    from gi.repository import Adw, Gio, GLib, Gtk  # type: ignore[import-not-found]
+    from gi.repository import Adw, Gio, GLib, Gtk, Pango  # type: ignore[import-not-found]
 
     def _esc(text: Any) -> str:
         """Escape dynamic text for libadwaita Pango-markup titles and subtitles."""
@@ -58,9 +58,27 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
     ) -> tuple[Adw.ComboRow, list[str]]:
         labels = [label for label, _ in items]
         values = [val for _, val in items]
-        row = Adw.ComboRow(title=_esc(title))
+        row = Adw.ComboRow(title=title, use_markup=False)
         if subtitle:
-            row.set_subtitle(_esc(subtitle))
+            row.set_subtitle(subtitle)
+        factory = Gtk.SignalListItemFactory()
+
+        def _on_setup(_factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+            lbl = Gtk.Label()
+            lbl.set_xalign(0.0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.NONE)
+            lbl.set_wrap(False)
+            list_item.set_child(lbl)
+
+        def _on_bind(_factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
+            item = list_item.get_item()
+            child = list_item.get_child()
+            if isinstance(child, Gtk.Label) and item is not None:
+                child.set_text(item.get_string())
+
+        factory.connect("setup", _on_setup)
+        factory.connect("bind", _on_bind)
+        row.set_list_factory(factory)
         row.set_model(Gtk.StringList.new(labels))
         return row, values
 
@@ -644,7 +662,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     self.dash_checks_group.add(row)
                     self._dash_check_rows.append(row)
                 for tid, btn in self._tool_buttons.items():
-                    btn.set_sensitive(bool(tools.get(tid, False)))
+                    available = bool(tools.get(tid, False))
+                    btn.set_sensitive(available)
+                    btn.set_tooltip_text("" if available else _("Not installed on this system"))
                 self._show_toast(
                     _("Overall system health: {}").format(report.overall_status.value.upper())
                 )
@@ -764,7 +784,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             app_actions.append(sandbox_btn)
             app_actions.append(deep_clean_btn)
             inst_box.append(app_actions)
-            stack.add_titled(inst_box, "installed", _("Installed Apps"))
+            stack.add_titled_with_icon(
+                inst_box, "installed", _("Installed Apps"), "application-x-executable-symbolic"
+            )
 
             # --- Sub-tab 2: Package Sources (Flatpak / Snap) ---
             src_page = Adw.PreferencesPage()
@@ -806,7 +828,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             restore_snap_btn.connect("clicked", lambda _b: self._restore_snap())
             snap_group.add(_make_button_box([rm_snap_btn, restore_snap_btn]))
             src_page.add(snap_group)
-            stack.add_titled(src_page, "sources", _("Package Sources"))
+            stack.add_titled_with_icon(
+                src_page, "sources", _("Package Sources"), "system-software-install-symbolic"
+            )
 
             # --- Sub-tab 3: Web Browsers ---
             br_page = Adw.PreferencesPage()
@@ -827,13 +851,13 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self.browser_install_combo, self._browser_install_targets = _make_combo_row(
                 _("Browser & Format"),
                 [
-                    (_("Mozilla Firefox — Official Mozilla APT (.deb, Non-Snap)"), "firefox:apt"),
-                    (_("Mozilla Firefox — Flatpak (Flathub)"), "firefox:flatpak"),
-                    (_("Google Chrome — Official Google APT (.deb)"), "google-chrome:apt"),
-                    (_("Google Chrome — Flatpak (Flathub)"), "google-chrome:flatpak"),
-                    (_("Brave Browser — Official Brave APT (.deb)"), "brave:apt"),
-                    (_("Brave Browser — Flatpak (Flathub)"), "brave:flatpak"),
-                    (_("Chromium — Flatpak (Flathub, Non-Snap)"), "chromium:flatpak"),
+                    (_("Firefox — APT (Official .deb)"), "firefox:apt"),
+                    (_("Firefox — Flatpak"), "firefox:flatpak"),
+                    (_("Google Chrome — APT (Official .deb)"), "google-chrome:apt"),
+                    (_("Google Chrome — Flatpak"), "google-chrome:flatpak"),
+                    (_("Brave — APT (Official .deb)"), "brave:apt"),
+                    (_("Brave — Flatpak"), "brave:flatpak"),
+                    (_("Chromium — Flatpak"), "chromium:flatpak"),
                 ],
             )
             br_act_group.add(self.browser_install_combo)
@@ -841,7 +865,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self.browser_install_btn.connect("clicked", lambda _b: self._install_selected_browser())
             br_act_group.add(_make_button_box([self.browser_install_btn]))
             br_page.add(br_act_group)
-            stack.add_titled(br_page, "browsers", _("Web Browsers"))
+            stack.add_titled_with_icon(
+                br_page, "browsers", _("Web Browsers"), "web-browser-symbolic"
+            )
             stack.connect("notify::visible-child-name", self._on_apps_subtab_changed)
 
             return outer
@@ -2285,7 +2311,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             dns_flush.connect("clicked", lambda _b: self._flush_dns())
             dns_group.add(_make_button_box([dns_apply, dns_flush]))
             dns_page.add(dns_group)
-            stack.add_titled(dns_page, "dns", _("Private DNS"))
+            stack.add_titled_with_icon(
+                dns_page, "dns", _("Private DNS"), "network-server-symbolic"
+            )
 
             # --- Sub-tab 2: Waydroid + ARM64/ARM32 ---
             wd_page = Adw.PreferencesPage()
@@ -2404,7 +2432,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             wd_arm_rm.connect("clicked", lambda _b: self._remove_waydroid_arm())
             wd_arm.add(_make_button_box([self.wd_arm_install_btn, wd_arm_rm]))
             wd_page.add(wd_arm)
-            stack.add_titled(wd_page, "waydroid", _("Waydroid"))
+            stack.add_titled_with_icon(wd_page, "waydroid", _("Waydroid"), "phone-symbolic")
 
             # --- Sub-tab 3: ZeroTier ---
             zt_page = Adw.PreferencesPage()
@@ -2426,7 +2454,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             zt_save_alias.connect("clicked", lambda _b: self._save_zerotier_alias())
             zt_group.add(_make_button_box([zt_join, zt_leave, zt_save_alias]))
             zt_page.add(zt_group)
-            stack.add_titled(zt_page, "zerotier", _("ZeroTier"))
+            stack.add_titled_with_icon(
+                zt_page, "zerotier", _("ZeroTier"), "network-vpn-symbolic"
+            )
 
             # --- Sub-tab 4: Proton VPN ---
             pv_page = Adw.PreferencesPage()
@@ -2445,7 +2475,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             pv_fix.connect("clicked", lambda _b: self._fix_proton_killswitch())
             pv_group.add(_make_button_box([pv_imp, pv_fix]))
             pv_page.add(pv_group)
-            stack.add_titled(pv_page, "protonvpn", _("Proton VPN"))
+            stack.add_titled_with_icon(
+                pv_page, "protonvpn", _("Proton VPN"), "security-high-symbolic"
+            )
 
             # --- Sub-tab 5: Virt-Manager (KVM) ---
             vm_page = Adw.PreferencesPage()
@@ -2470,7 +2502,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             vm_open.connect("clicked", lambda _b: self._open_gnome_tool("virt-manager"))
             vm_group.add(_make_button_box([self.vm_setup_btn, vm_net, vm_grp, vm_open]))
             vm_page.add(vm_group)
-            stack.add_titled(vm_page, "virtmanager", _("Virt-Manager (KVM)"))
+            stack.add_titled_with_icon(
+                vm_page, "virtmanager", _("Virt-Manager (KVM)"), "computer-symbolic"
+            )
             stack.connect("notify::visible-child-name", self._on_integ_subtab_changed)
 
             return outer

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -96,17 +97,41 @@ class GnomeToolLauncher:
     def _default_spawn(argv: tuple[str, ...]) -> Any:
         return subprocess.Popen(argv, start_new_session=True)
 
+    def _find_binary(self, binary: str) -> str | None:
+        resolved = self._which(binary)
+        if resolved is not None:
+            return resolved
+        # Snap apps (e.g., snap-store) may reside under /snap/bin even when a desktop
+        # session PATH omits /snap/bin. Only probe host /snap/bin with default shutil.which.
+        if self._which is shutil.which and "/" not in binary:
+            snap_candidate = Path("/snap/bin") / binary
+            if snap_candidate.is_file() and os.access(snap_candidate, os.X_OK):
+                return str(snap_candidate)
+        return None
+
     def _resolve_command(self, tool_id: str) -> tuple[str, ...]:
         if tool_id not in GNOME_TOOL_COMMANDS:
             raise ValueError(f"Unknown Ubuntu GNOME tool identifier: {tool_id!r}")
         argv = GNOME_TOOL_COMMANDS[tool_id]
-        if self._which(argv[0]) is not None:
-            return argv
-        # Seamless fallback between GNOME Software and Ubuntu App Center (snap-store).
-        if tool_id == "software" and self._which("snap-store") is not None:
-            return ("snap-store",)
-        if tool_id == "app-center" and self._which("gnome-software") is not None:
-            return ("gnome-software",)
+        primary_bin = self._find_binary(argv[0])
+        if primary_bin is not None:
+            return (primary_bin, *argv[1:]) if primary_bin.startswith("/snap/bin/") else argv
+        # Ubuntu 26.04 LTS replaced gnome-system-monitor with Resources (`resources`).
+        if tool_id == "system-monitor":
+            res_bin = self._find_binary("resources")
+            if res_bin is not None:
+                return (res_bin,) if res_bin.startswith("/snap/bin/") else ("resources",)
+        # Seamless fallback across GNOME Software, Ubuntu App Center (snap-store), & ubuntu-software.
+        if tool_id == "software":
+            for candidate in ("snap-store", "ubuntu-software"):
+                found = self._find_binary(candidate)
+                if found is not None:
+                    return (found,) if found.startswith("/snap/bin/") else (candidate,)
+        if tool_id == "app-center":
+            for candidate in ("gnome-software", "ubuntu-software"):
+                found = self._find_binary(candidate)
+                if found is not None:
+                    return (found,) if found.startswith("/snap/bin/") else (candidate,)
         return argv
 
     def is_available(self, tool_id: str) -> bool:
@@ -114,12 +139,12 @@ class GnomeToolLauncher:
         if tool_id not in GNOME_TOOL_COMMANDS:
             return False
         argv = self._resolve_command(tool_id)
-        return self._which(argv[0]) is not None
+        return self._find_binary(argv[0]) is not None
 
     def launch(self, tool_id: str) -> tuple[str, ...]:
         """Validate and launch a whitelisted native Ubuntu GNOME tool."""
         argv = self._resolve_command(tool_id)
-        if self._which(argv[0]) is None:
+        if self._find_binary(argv[0]) is None:
             raise FileNotFoundError(
                 f"Ubuntu tool '{argv[0]}' is not installed or not available on PATH."
             )
