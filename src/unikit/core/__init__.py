@@ -33,10 +33,14 @@ from unikit.core.updater import (
     GITHUB_REPO_URL,
     UpdateChecker,
     UpdateCheckResult,
+    detect_host_os_lts,
+    extract_changelog_notes,
     get_installed_version,
     lts_version_for_major,
+    major_for_lts_version,
     parse_semver,
     validate_github_url,
+    validate_release_version,
 )
 
 __all__ = [
@@ -64,11 +68,14 @@ __all__ = [
     "UpdateChecker",
     "XDGPaths",
     "detect_config_format",
+    "detect_host_os_lts",
+    "extract_changelog_notes",
     "get_config_path",
     "get_installed_version",
     "get_xdg_paths",
     "load_config",
     "lts_version_for_major",
+    "major_for_lts_version",
     "parse_config",
     "parse_semver",
     "resolve_config_path",
@@ -77,4 +84,5 @@ __all__ = [
     "validate_config",
     "validate_config_data",
     "validate_github_url",
+    "validate_release_version",
 ]

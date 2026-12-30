@@ -11,6 +11,7 @@ import asyncio
 import configparser
 import contextlib
 import hashlib
+import hmac
 import io
 import os
 import platform
@@ -18,6 +19,8 @@ import re
 import shutil
 import stat
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -56,6 +59,13 @@ from unikit.backends.snapshots import (
     is_process_running,
 )
 from unikit.core.events import CancellationToken
+from unikit.core.updater import (
+    GITHUB_REPO,
+    detect_host_os_lts,
+    lts_version_for_major,
+    parse_semver,
+    validate_release_version,
+)
 from unikit.daemon.service import (
     ALLOWED_CHARGING_MODES,
     ALLOWED_CLEAN_TARGETS,
@@ -830,6 +840,7 @@ def build_default_daemon_handlers(
     waydroid_arm_specs: Mapping[str, Mapping[str, Any]] | None = None,
     dri_by_path_dir: Path = Path("/dev/dri/by-path"),
     caller_home_dir: Path | None = None,
+    download_bytes_fn: Callable[[str, float, int], bytes] | None = None,
 ) -> DaemonActionHandlers:
     """Create the default production DaemonActionHandlers with injectable test boundaries."""
     cmd: DaemonCommandRunner = runner or _AptLockAwareRunner()
@@ -4157,6 +4168,240 @@ def build_default_daemon_handlers(
             },
         )
 
+    def _default_download_bytes(url: str, timeout_seconds: float, max_bytes: int) -> bytes:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "UniKit-Daemon/self-update"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(
+                        f"Downloaded file exceeded maximum allowed size ({max_bytes} bytes)."
+                    )
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+    _fetch_bytes = download_bytes_fn or _default_download_bytes
+    _sha256_line_re = re.compile(r"\A([0-9a-fA-F]{64})\s+\*?([^\s/]+)\Z")
+
+    async def _self_update_app(version: str, is_dry: bool) -> DaemonActionResult:
+        clean_ver = validate_release_version(version)
+        parsed = parse_semver(clean_ver)
+        assert parsed is not None
+        req_major = parsed[0]
+        req_lts = lts_version_for_major(req_major)
+
+        host_os_ver, host_lts_major = detect_host_os_lts(os_release_path)
+        if host_lts_major is not None and req_major > host_lts_major:
+            return DaemonActionResult(
+                ok=False,
+                action="daemon.self_update_app",
+                message=(
+                    f"Refused installing UniKit v{clean_ver} (for Ubuntu {req_lts} LTS) "
+                    f"on Ubuntu {host_os_ver} LTS to prevent dependency breakage. "
+                    f"Stay on v{host_lts_major}.x.x until you upgrade your OS to Ubuntu {req_lts} LTS."
+                ),
+                dry_run=is_dry,
+                details={
+                    "version": clean_ver,
+                    "host_os_version": host_os_ver,
+                    "host_lts_major": host_lts_major,
+                    "requested_major": req_major,
+                    "blocked_by_lts_guard": True,
+                },
+            )
+
+        tag = f"v{clean_ver}"
+        deb_name = f"unikit_{clean_ver}-1_all.deb"
+        base_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}"
+        deb_url = f"{base_url}/{deb_name}"
+        sums_url = f"{base_url}/SHA256SUMS.txt"
+
+        base_details: dict[str, Any] = {
+            "version": clean_ver,
+            "tag": tag,
+            "deb_name": deb_name,
+            "deb_url": deb_url,
+            "sums_url": sums_url,
+            "host_os_version": host_os_ver,
+            "cleaned_temp": True,
+        }
+
+        if is_dry:
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.self_update_app",
+                message=(
+                    f"Dry run validated self-update to UniKit {tag} ({deb_name}): "
+                    "would download .deb + SHA256SUMS.txt into a private temp directory, "
+                    "verify SHA-256 and dpkg metadata, install via apt-get, and delete all "
+                    "downloaded temporary files automatically."
+                ),
+                dry_run=True,
+                details=base_details,
+            )
+
+        if cmd.which("apt-get") is None or cmd.which("dpkg-deb") is None:
+            return DaemonActionResult(
+                ok=False,
+                action="daemon.self_update_app",
+                message="Both 'apt-get' and 'dpkg-deb' are required for verified self-update.",
+                dry_run=False,
+                details=base_details,
+            )
+
+        # Private temporary directory guarantees automatic cleanup of BOTH SHA256SUMS.txt
+        # and the downloaded .deb file whether the update succeeds, fails SHA-256, or errors.
+        with tempfile.TemporaryDirectory(prefix="unikit-self-update-") as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            sums_path = tmp_path / "SHA256SUMS.txt"
+            deb_path = tmp_path / deb_name
+
+            try:
+                sums_bytes = await asyncio.to_thread(_fetch_bytes, sums_url, 20.0, 64 * 1024)
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"Failed to download SHA256SUMS.txt for UniKit {tag}: "
+                        f"{_bounded(str(exc))}. Temporary files cleaned up."
+                    ),
+                    dry_run=False,
+                    details={**base_details, "stage": "download_sha256"},
+                )
+            await asyncio.to_thread(sums_path.write_bytes, sums_bytes)
+
+            expected_sha256: str | None = None
+            for line in sums_bytes.decode("utf-8", errors="replace").splitlines():
+                match = _sha256_line_re.match(line.strip())
+                if match and match.group(2) == deb_name:
+                    expected_sha256 = match.group(1).lower()
+                    break
+            if expected_sha256 is None:
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"SHA256SUMS.txt for UniKit {tag} did not contain a valid checksum "
+                        f"entry for '{deb_name}'. Update aborted and temporary files cleaned up."
+                    ),
+                    dry_run=False,
+                    details={**base_details, "stage": "parse_sha256"},
+                )
+
+            try:
+                deb_bytes = await asyncio.to_thread(_fetch_bytes, deb_url, 120.0, 32 * 1024 * 1024)
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"Failed to download {deb_name} for UniKit {tag}: "
+                        f"{_bounded(str(exc))}. Temporary files cleaned up."
+                    ),
+                    dry_run=False,
+                    details={**base_details, "stage": "download_deb"},
+                )
+
+            actual_sha256 = hashlib.sha256(deb_bytes).hexdigest().lower()
+            if not hmac.compare_digest(actual_sha256, expected_sha256):
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"SHA-256 verification FAILED for {deb_name} (expected "
+                        f"{expected_sha256[:12]}..., got {actual_sha256[:12]}...). "
+                        "Update aborted and temporary files deleted."
+                    ),
+                    dry_run=False,
+                    details={
+                        **base_details,
+                        "stage": "verify_sha256",
+                        "expected_sha256": expected_sha256,
+                        "actual_sha256": actual_sha256,
+                    },
+                )
+
+            await asyncio.to_thread(deb_path.write_bytes, deb_bytes)
+            await asyncio.to_thread(os.chmod, tmp_path, 0o755)
+            await asyncio.to_thread(os.chmod, deb_path, 0o644)
+
+            pkg_res = await cmd.run(
+                ["/usr/bin/dpkg-deb", "--field", str(deb_path), "Package"],
+                env=LC_ALL_ENV,
+                timeout_seconds=15.0,
+            )
+            arch_res = await cmd.run(
+                ["/usr/bin/dpkg-deb", "--field", str(deb_path), "Architecture"],
+                env=LC_ALL_ENV,
+                timeout_seconds=15.0,
+            )
+            pkg_name = pkg_res.stdout.strip()
+            pkg_arch = arch_res.stdout.strip()
+            if pkg_res.returncode != 0 or pkg_name != "unikit" or pkg_arch != "all":
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"Refused package '{deb_name}': unexpected dpkg metadata "
+                        f"(Package={pkg_name!r}, Architecture={pkg_arch!r}). "
+                        "Temporary files deleted."
+                    ),
+                    dry_run=False,
+                    details={**base_details, "stage": "verify_deb_metadata"},
+                )
+
+            install_argv = with_apt_lock_timeout(
+                ["/usr/bin/apt-get", "-y", "install", "--", str(deb_path)]
+            )
+            inst_res = await cmd.run(
+                install_argv,
+                env=NONINTERACTIVE_ENV,
+                timeout_seconds=300.0,
+            )
+            if inst_res.returncode != 0:
+                detail = _bounded(inst_res.stderr or inst_res.stdout) or f"exit code {inst_res.returncode}"
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.self_update_app",
+                    message=(
+                        f"APT installation of UniKit {tag} failed: {detail}. "
+                        "Temporary downloaded files were cleaned up."
+                    ),
+                    dry_run=False,
+                    details={
+                        **base_details,
+                        "stage": "apt_install",
+                        "returncode": inst_res.returncode,
+                    },
+                )
+
+        return DaemonActionResult(
+            ok=True,
+            action="daemon.self_update_app",
+            message=(
+                f"Verified SHA-256 ({actual_sha256[:12]}...), installed UniKit {tag}, "
+                "and automatically removed temporary .deb and SHA256SUMS.txt files. "
+                "Restart UniKit to load the new version."
+            ),
+            dry_run=False,
+            details={
+                **base_details,
+                "sha256": actual_sha256,
+                "restart_required": True,
+                "cleaned_temp": True,
+            },
+        )
+
     return DaemonActionHandlers(
         manage_packages=_manage_packages,
         clean_system_target=_clean_system_target,
@@ -4166,6 +4411,7 @@ def build_default_daemon_handlers(
         set_battery_charging_mode=_set_battery_charging_mode,
         apply_global_dns=_apply_global_dns,
         run_system_repair=_run_system_repair,
+        self_update_app=_self_update_app,
     )
 
 

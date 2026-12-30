@@ -358,3 +358,18 @@ class PrivilegedDaemonClient:
             [repair_action, dry_run],
             token=token,
         )
+
+    async def self_update_app(
+        self,
+        version: str,
+        *,
+        dry_run: bool = False,
+        token: CancellationToken | None = None,
+    ) -> DaemonResponse:
+        """Request verified SHA-256 download, LTS check, and APT install of a UniKit release."""
+        return await self._call_action(
+            "SelfUpdateApp",
+            "sb",
+            [version, dry_run],
+            token=token,
+        )

@@ -722,12 +722,27 @@ def build_parser() -> argparse.ArgumentParser:
     # --- updates ---
     upd_parser = subparsers.add_parser(
         "update",
-        help="Check GitHub Releases for UniKit updates matching the current Ubuntu LTS series",
+        help="Check GitHub Releases or run SHA-256 verified self-update for the host Ubuntu LTS",
     )
     upd_parser.add_argument(
         "--force",
         action="store_true",
         help="Bypass the 24-hour local cache and query GitHub Releases immediately",
+    )
+    upd_parser.add_argument(
+        "--install",
+        action="store_true",
+        help="Download, verify SHA-256, install via PolicyKit APT daemon, and delete temp files",
+    )
+    upd_parser.add_argument(
+        "--version",
+        default=None,
+        help="Explicit UniKit release version to install with --install (e.g. 1.2.1)",
+    )
+    upd_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview --install without downloading or modifying packages",
     )
     upd_parser.add_argument(
         "--json",
@@ -1903,6 +1918,44 @@ def _handle_integrations(args: argparse.Namespace, services: CliServices) -> int
 def _handle_update(args: argparse.Namespace, services: CliServices) -> int:
     assert services.updater is not None
     as_json = bool(getattr(args, "json", False))
+    if getattr(args, "install", False):
+        target_ver = getattr(args, "version", None)
+        if not target_ver:
+            check_res = asyncio.run(
+                services.updater.check_for_updates(force=bool(getattr(args, "force", False)))
+            )
+            if not check_res.update_available or not check_res.latest_version:
+                if as_json:
+                    _print_json(
+                        {
+                            "ok": check_res.status != "offline",
+                            "installed": False,
+                            "status": check_res.status,
+                            "message": check_res.summary,
+                        }
+                    )
+                    return 0 if check_res.status != "offline" else 1
+                print(check_res.summary)
+                return 0 if check_res.status != "offline" else 1
+            target_ver = check_res.latest_version
+
+        events = asyncio.run(
+            _collect_job_events(
+                services.updater.install_update_job(
+                    services.engine,
+                    target_ver,
+                    dry_run=True if getattr(args, "dry_run", False) else None,
+                )
+            )
+        )
+        payload = _last_payload(events)
+        ok = bool(payload.get("ok", True))
+        if as_json:
+            _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+            return 0 if ok else 1
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0 if ok else 1
+
     result = asyncio.run(
         services.updater.check_for_updates(force=bool(getattr(args, "force", False)))
     )
@@ -1916,15 +1969,17 @@ def _handle_update(args: argparse.Namespace, services: CliServices) -> int:
             }
         )
         return 0
-    print(f"UniKit v{result.current_version} (Ubuntu {result.target_lts} LTS series)")
+    host_tag = f" | Host OS: Ubuntu {result.host_os_version}" if result.host_os_version else ""
+    print(f"UniKit v{result.current_version} (Ubuntu {result.target_lts} LTS series{host_tag})")
     print(f"Status: {result.summary}")
     if result.update_available:
         print(f"Release page: {result.release_url}")
-        print(f"Install after download: {result.apt_install_command}")
+        print("Install automatically: unikit update --install")
+        print(f"Or install manually: {result.apt_install_command}")
     if result.next_major_version and result.next_major_lts:
         print(
             f"Note: v{result.next_major_version} for Ubuntu {result.next_major_lts} LTS "
-            "is also available on GitHub Releases."
+            "is also available on GitHub Releases (stay on your current series until upgrading OS)."
         )
     return 0
 

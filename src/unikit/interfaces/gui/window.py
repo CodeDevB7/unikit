@@ -3451,7 +3451,18 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             )
             upd_group.add(self.updates_auto_check_switch)
 
-            self.updates_check_btn = _make_button(_("Check for Updates Now"), suggested=True)
+            self.updates_install_btn = _make_button(_("Download & Install Update"), suggested=True)
+            self.updates_install_btn.set_sensitive(False)
+            self.updates_install_btn.set_tooltip_text(
+                _(
+                    "Downloads the matching .deb & SHA256SUMS.txt into a private temporary folder, "
+                    "verifies SHA-256 + Ubuntu LTS compatibility, installs via PolicyKit APT, and "
+                    "deletes all downloaded temporary files automatically."
+                )
+            )
+            self.updates_install_btn.connect("clicked", lambda _b: self._install_app_update())
+
+            self.updates_check_btn = _make_button(_("Check for Updates Now"))
             self.updates_check_btn.connect(
                 "clicked",
                 lambda _b: self._check_updates_interactive(force=True, allow_network=True),
@@ -3465,13 +3476,10 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 "clicked", lambda _b: self._copy_update_apt_command()
             )
             upd_group.add(
-                _make_button_box(
-                    [
-                        self.updates_check_btn,
-                        self.updates_open_release_btn,
-                        self.updates_copy_apt_btn,
-                    ]
-                )
+                _make_button_box([self.updates_install_btn, self.updates_check_btn])
+            )
+            upd_group.add(
+                _make_button_box([self.updates_open_release_btn, self.updates_copy_apt_btn])
             )
             page.add(upd_group)
 
@@ -3520,23 +3528,32 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self._last_update_result = res
             lines = [
                 f"Installed version: v{res.current_version}",
-                f"Release series: v{res.current_major}.x.x (Ubuntu {res.target_lts} LTS — GNOME)",
-                f"Status: {res.summary}",
+                f"Release series: v{res.target_major}.x.x (Ubuntu {res.target_lts} LTS — GNOME)",
             ]
+            if res.host_os_version:
+                lines.append(
+                    f"Host OS: Ubuntu {res.host_os_version} LTS "
+                    f"(auto-aligned to v{res.target_major}.x.x series)"
+                )
+            lines.append(f"Status: {res.summary}")
             if res.checked_at:
                 source_tag = "cached" if res.from_cache else "live"
                 lines.append(f"Last checked: {res.checked_at} ({source_tag})")
             if res.update_available:
-                lines.append(f"Install after download: {res.apt_install_command}")
+                lines.append(f"Manual APT command: {res.apt_install_command}")
             if res.next_major_version and res.next_major_lts:
                 lines.append(
                     f"Next LTS series available: v{res.next_major_version} "
-                    f"(Ubuntu {res.next_major_lts} LTS) — stay on v{res.current_major}.x.x "
+                    f"(Ubuntu {res.next_major_lts} LTS) — stay on v{res.target_major}.x.x "
                     f"while running Ubuntu {res.target_lts} LTS."
                 )
             self.updates_status_label.set_text("\n".join(lines))
 
             if res.update_available and res.latest_version:
+                self.updates_install_btn.set_label(
+                    _("Download & Install v{}").format(res.latest_version)
+                )
+                self.updates_install_btn.set_sensitive(True)
                 self.status_version_btn.set_label(
                     _("Update available: v{}").format(res.latest_version)
                 )
@@ -3549,6 +3566,8 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     )
                 )
             else:
+                self.updates_install_btn.set_label(_("Download & Install Update"))
+                self.updates_install_btn.set_sensitive(False)
                 self.status_version_btn.set_label(f"v{res.current_version}")
                 self.status_version_btn.remove_css_class("suggested-action")
                 self.status_version_btn.remove_css_class("pill")
@@ -3660,5 +3679,84 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             if clipboard is not None:
                 clipboard.set(cmd)
             self._show_toast(_("Copied: {}").format(cmd))
+
+        def _install_app_update(self) -> None:
+            res = self._last_update_result
+            if res is None or not res.update_available or not res.latest_version:
+                self._show_alert(
+                    _("Install Update"),
+                    _("No newer release is currently available. Click 'Check for Updates Now' first."),
+                )
+                return
+
+            target_ver = str(res.latest_version)
+            dry_run = self._is_dry_run()
+
+            def _run_install() -> None:
+                def _after_install(events: list[ProgressEvent]) -> None:
+                    detail_ev = next((ev for ev in reversed(events) if ev.payload), None)
+                    payload = detail_ev.payload if detail_ev else {}
+                    ok = bool(payload.get("ok", True))
+                    msg = (
+                        events[-2].message
+                        if len(events) >= 2
+                        else (events[-1].message if events else _("Update completed."))
+                    )
+                    self._set_status(msg)
+                    if not ok:
+                        self._show_alert(_("Update Failed"), msg)
+                        return
+                    if dry_run:
+                        self._show_alert(_("Dry-Run Preview"), msg)
+                        return
+
+                    def _do_restart() -> None:
+                        try:
+                            self.controller.launch_fresh_gui()
+                        except OSError as exc:
+                            self._show_alert(_("Restart UniKit"), str(exc))
+                            return
+                        self.close()
+
+                    self._confirm_dialog(
+                        _("Update Installed — Restart UniKit?"),
+                        _(
+                            "{msg}\n\n"
+                            "Restart UniKit now to run v{ver}?"
+                        ).format(msg=msg, ver=target_ver),
+                        _do_restart,
+                        confirm_label=_("Restart Now"),
+                    )
+
+                self._start_worker(
+                    lambda token, emit: self.controller.install_app_update(
+                        target_ver, dry_run=dry_run, token=token, on_event=emit
+                    ),
+                    _after_install,
+                    status_text=(
+                        _("Previewing self-update to UniKit v{}...").format(target_ver)
+                        if dry_run
+                        else _("Downloading, verifying SHA-256, and installing UniKit v{}...").format(
+                            target_ver
+                        )
+                    ),
+                    cancellable=dry_run,
+                )
+
+            if dry_run:
+                _run_install()
+                return
+
+            self._confirm_dialog(
+                _("Download & Install UniKit v{}?").format(target_ver),
+                _(
+                    "UniKit will download the official v{ver} .deb and SHA256SUMS.txt from "
+                    "GitHub Releases via the PolicyKit daemon, verify the SHA-256 checksum and "
+                    "Ubuntu {lts} LTS compatibility, install via APT, and automatically delete "
+                    "all temporary downloaded files afterward."
+                ).format(ver=target_ver, lts=res.target_lts),
+                _run_install,
+                confirm_label=_("Download & Install"),
+            )
 
     return UniKitMainWindow(controller, application)

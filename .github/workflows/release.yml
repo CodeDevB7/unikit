@@ -124,6 +124,7 @@ jobs:
           NEW_TAG="v${NEW_VERSION}"
           echo "Latest tag: ${LATEST_TAG:-none} (bump=${EFFECTIVE_BUMP}) -> Next release: ${NEW_TAG} (Ubuntu ${LTS_VERSION} LTS)"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
           echo "major=${MAJOR}" >> "$GITHUB_OUTPUT"
@@ -212,6 +213,7 @@ jobs:
         if: steps.version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
           NEW_TAG: ${{ steps.version.outputs.tag }}
           NEW_VERSION: ${{ steps.version.outputs.version }}
           MAJOR: ${{ steps.version.outputs.major }}
@@ -220,27 +222,72 @@ jobs:
           set -euo pipefail
           DEB_FILE=$(ls dist-deb/*.deb | head -n 1)
           DEB_BASENAME=$(basename "$DEB_FILE")
-          NOTES=$(cat <<EOF
-          ## Install on Ubuntu ${LTS_VERSION} LTS (GNOME)
+          export DEB_BASENAME
+          /usr/bin/python3 - <<'PY' > release-notes.md
+          import os, re, subprocess
 
-          > **LTS Release Series:** \`v${MAJOR}.x.x\` releases target **Ubuntu ${LTS_VERSION} LTS (GNOME)**. Users staying on an older LTS can always download the latest release in their matching major series from the Releases tab.
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          new_tag = os.environ["NEW_TAG"]
+          major = os.environ["MAJOR"]
+          lts_version = os.environ["LTS_VERSION"]
+          deb_basename = os.environ["DEB_BASENAME"]
 
-          Download \`${DEB_BASENAME}\` below and install with APT:
+          rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+          raw_log = subprocess.check_output(
+              ["git", "log", rev_range, "--no-merges", "--pretty=format:%s"],
+              text=True,
+          ).splitlines()
 
-          \`\`\`bash
-          sudo apt install ./${DEB_BASENAME}
-          \`\`\`
+          features: list[str] = []
+          fixes: list[str] = []
+          others: list[str] = []
 
-          Verify checksum (optional):
-          \`\`\`bash
-          sha256sum -c SHA256SUMS.txt
-          \`\`\`
-          EOF
+          for subj in raw_log:
+              line = subj.strip()
+              if not line:
+                  continue
+              if re.match(r"^(?:feat|lts)(?:\([^)]+\))?!?:", line):
+                  features.append(f"- {line}")
+              elif re.match(r"^fix(?:\([^)]+\))?!?:", line):
+                  fixes.append(f"- {line}")
+              else:
+                  others.append(f"- {line}")
+
+          sections = ["## What's Changed"]
+          if features:
+              sections.append("### New Features\n" + "\n".join(features))
+          if fixes:
+              sections.append("### Bug Fixes\n" + "\n".join(fixes))
+          if others:
+              sections.append("### Other Improvements\n" + "\n".join(others))
+          if len(sections) == 1:
+              sections.append("- Maintenance and packaging release.")
+          if prev_tag:
+              sections.append(
+                  f"**Full Changelog**: https://github.com/CodeDevB7/unikit/compare/{prev_tag}...{new_tag}"
+              )
+
+          install_block = (
+              f"## Install on Ubuntu {lts_version} LTS (GNOME)\n\n"
+              f"> **LTS Release Series:** `v{major}.x.x` releases target **Ubuntu {lts_version} LTS (GNOME)**. "
+              "Users staying on an older LTS can always download the latest release in their matching "
+              "major series from the Releases tab.\n\n"
+              f"Download `{deb_basename}` below and install with APT:\n\n"
+              "```bash\n"
+              f"sudo apt install ./{deb_basename}\n"
+              "```\n\n"
+              "Verify checksum (optional):\n"
+              "```bash\n"
+              "sha256sum -c SHA256SUMS.txt\n"
+              "```\n"
           )
+
+          print("\n\n".join(sections) + "\n\n" + install_block)
+          PY
+
           gh release create "$NEW_TAG" \
             "$DEB_FILE" \
             dist-deb/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "UniKit ${NEW_TAG} (Ubuntu ${LTS_VERSION} LTS)" \
-            --notes "$NOTES" \
-            --generate-notes
+            --notes-file release-notes.md

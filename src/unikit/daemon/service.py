@@ -56,6 +56,7 @@ DBUS_ERROR_LIMITS_EXCEEDED = "org.freedesktop.DBus.Error.LimitsExceeded"
 DBUS_ERROR_FAILED = "org.unikit.Daemon.Error.Failed"
 
 PACKAGE_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9+.-]{1,127}\Z")
+RELEASE_VERSION_RE = re.compile(r"\Av?([1-9]\d*)\.(\d+)\.(\d+)\Z")
 MAX_PACKAGES_PER_REQUEST = 100
 MAX_PREVIEW_LENGTH = 128
 MAX_DBUS_ERROR_LENGTH = 1024
@@ -138,6 +139,7 @@ _MEMBER_POLKIT_MAP: dict[str, str] = {
     "SetBatteryChargingMode": ACTION_POWER,
     "ApplyGlobalDns": ACTION_NETWORK,
     "RunSystemRepair": ACTION_REPAIR,
+    "SelfUpdateApp": ACTION_PACKAGES,
 }
 
 INTROSPECTION_XML = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
@@ -198,6 +200,11 @@ INTROSPECTION_XML = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object I
       <arg name="dry_run" direction="in" type="b"/>
       <arg name="result_json" direction="out" type="s"/>
     </method>
+    <method name="SelfUpdateApp">
+      <arg name="version" direction="in" type="s"/>
+      <arg name="dry_run" direction="in" type="b"/>
+      <arg name="result_json" direction="out" type="s"/>
+    </method>
   </interface>
 </node>
 """
@@ -230,6 +237,20 @@ def validate_package_name(name: str) -> str:
     if not isinstance(name, str) or not PACKAGE_NAME_RE.match(name):
         raise DaemonValidationError(f"Invalid package name: {_sanitize_preview(name)!r}")
     return name
+
+
+def validate_release_version(version: Any) -> str:
+    """Validate a UniKit release version strictly ('X.Y.Z' or 'vX.Y.Z') -> 'X.Y.Z'."""
+    if not isinstance(version, str):
+        raise DaemonValidationError(
+            f"Invalid release version: {_sanitize_preview(version)!r}. Expected 'X.Y.Z'."
+        )
+    match = RELEASE_VERSION_RE.match(version.strip())
+    if not match:
+        raise DaemonValidationError(
+            f"Invalid release version: {_sanitize_preview(version)!r}. Expected 'X.Y.Z' or 'vX.Y.Z'."
+        )
+    return f"{int(match.group(1))}.{int(match.group(2))}.{int(match.group(3))}"
 
 
 def validate_bool(value: Any, field_name: str) -> bool:
@@ -325,6 +346,7 @@ class DaemonActionHandlers:
     set_battery_charging_mode: Callable[[str, bool], Awaitable[DaemonActionResult]] | None = None
     apply_global_dns: Callable[[str, bool], Awaitable[DaemonActionResult]] | None = None
     run_system_repair: Callable[[str, bool], Awaitable[DaemonActionResult]] | None = None
+    self_update_app: Callable[[str, bool], Awaitable[DaemonActionResult]] | None = None
 
 
 class UniKitDaemonService:
@@ -688,6 +710,29 @@ class UniKitDaemonService:
             handler=self.handlers.run_system_repair,
         )
 
+    async def self_update_app(
+        self,
+        sender: str,
+        version: str,
+        dry_run: bool = False,
+    ) -> DaemonActionResult:
+        """Download, SHA-256 verify, LTS-check, install, and clean up a UniKit release .deb."""
+
+        def _validate() -> tuple[str, tuple[Any, ...], dict[str, Any], str]:
+            clean_ver = validate_release_version(version)
+            is_dry = validate_bool(dry_run, "dry_run")
+            return f"v{clean_ver}", (clean_ver, is_dry), {"version": clean_ver}, ACTION_PACKAGES
+
+        return await self._execute_privileged(
+            sender=sender,
+            polkit_action=ACTION_PACKAGES,
+            audit_action="daemon.self_update_app",
+            fallback_target=version,
+            dry_run=dry_run,
+            validator=_validate,
+            handler=self.handlers.self_update_app,
+        )
+
 
 def _expect_argc(body: Sequence[Any], expected: int, method_name: str) -> list[Any]:
     if len(body) != expected:
@@ -899,6 +944,9 @@ class DBusDaemonServer:
             if member == "RunSystemRepair":
                 repair_action, dry_run = _checked_argc(2)
                 return await self.service.run_system_repair(sender, repair_action, dry_run)
+            if member == "SelfUpdateApp":
+                version, dry_run = _checked_argc(2)
+                return await self.service.self_update_app(sender, version, dry_run)
             return None
         finally:
             CURRENT_CALLER_USER.reset(user_token)

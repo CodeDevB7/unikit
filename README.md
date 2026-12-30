@@ -52,8 +52,9 @@ UniKit brings those everyday essentials together in one native GTK 4 + libadwait
 - **System Doctor, Dual-Boot Wellness & Lightweight Backup**
   - Read-only diagnostics (`dpkg --audit`, non-root `apt-get -s check`, `/proc/locks` lock detection, `/` & `/boot` disk space, GPU, VA-API, **Wi-Fi dual-boot driver/rfkill health**, **NVIDIA sleep/resume services**, and **dual-boot clock sync**) with 1-click recovery actions (**Reset/Reload Wi-Fi**, non-root **Restart Audio PipeWire**, **Restart Bluetooth**, and **Enable NVIDIA Sleep Services**).
   - Metadata-only JSON app/dotfile backup & dry-run restore, root filesystem (`ext4`/Btrfs) readiness detection, 1-click **Timeshift** (`ext4` RSYNC / Btrfs `@`) and **Snapper + Btrfs Assistant** installation, native snapshot-app launchers, and low-free-space (`< 30 GiB`) RSYNC warnings.
-- **Updates & About (LTS-Aligned GitHub Release Checker)**
-  - Dedicated **Updates & About** tab plus a live bottom-right version indicator (`v1.x.x` / `Update available`) that checks GitHub Releases politely (read-only, zero telemetry, cached 24h, silent offline, toggleable on startup) strictly within your matching Ubuntu LTS major series, with release notes, 1-click release page launcher, and APT install command copy.
+- **Updates & About (LTS-Aligned GitHub Self-Updater)**
+  - Dedicated **Updates & About** tab plus a live bottom-right version indicator (`v1.x.x` / `Update available`) that checks GitHub Releases politely (read-only, zero telemetry, cached 24h, silent offline, toggleable on startup) and automatically aligns with your host OS LTS from `/etc/os-release` (locking Ubuntu 26.04 LTS to `v1.x.x` and unlocking `v2.x.x` only after upgrading to 28.04 LTS).
+  - Includes **1-click Download & Install Update** via PolicyKit daemon (`SHA256SUMS.txt` + `dpkg-deb` verification, automatic cleanup of all temporary `.deb`/checksum files, and optional 1-click app restart) plus auto-generated release changelogs.
 
 ---
 
@@ -162,7 +163,7 @@ unikit --help       # Full CLI help (alias: ukit)
 | | `unikit backup install-snapshot <timeshift\|snapper> [--dry-run]` | Install Timeshift (`ext4` RSYNC / Btrfs `@`) or Snapper + Btrfs Assistant (Btrfs only) |
 | | `unikit backup export [--output FILE]` | Export installed app list & dotfile metadata to JSON |
 | | `unikit backup inspect <FILE>` | Inspect an exported UniKit backup bundle |
-| **Updates** | `unikit update [--force] [--json]` | Check GitHub Releases for updates in the current Ubuntu LTS series (24h cached, read-only) |
+| **Updates** | `unikit update [--force] [--install] [--dry-run] [--json]` | Check GitHub Releases or run SHA-256 verified 1-click self-update with automatic temp cleanup |
 
 ---
 
@@ -173,7 +174,7 @@ unikit --help       # Full CLI help (alias: ukit)
 - **Background Upgrade Resilience:** Daemon APT transactions use `-o DPkg::Lock::Timeout=120`, `NEEDRESTART_SUSPEND=1`, and `/etc/needrestart/conf.d/99-unikit.conf` so concurrent `unattended-upgrades` or `needrestart` hooks never interrupt active operations.
 - **Trash-first & Reversible:** User-space cleanup always moves files to Trash (`gio trash --`), browser/desktop overrides create automatic backups before modifying `~/.local/share/applications/` or `user.js`, DNS uses a single drop-in (`/etc/systemd/resolved.conf.d/99-unikit-dns.conf`), and Snap removal is reversible via `99-unikit-nosnap.pref` while preserving `~/snap`.
 - **Native Ubuntu GNOME UI:** The GTK 4 + libadwaita GUI uses standard Adwaita widgets with zero hardcoded stylesheets so Ubuntu Yaru Light/Dark themes, accent colors, and GNOME Wayland integration work natively, with automatic live status refresh whenever you switch sidebar pages or sub-tabs.
-- **Verified in CI:** Backed by **157 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 10-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
+- **Verified in CI:** Backed by **158 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 10-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
 
 ## Project Documentation
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, English-only app standard, and security guardrails.

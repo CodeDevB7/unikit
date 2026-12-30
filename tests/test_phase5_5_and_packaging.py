@@ -1005,6 +1005,7 @@ def test_gui_window_dataclass_attribute_wiring() -> None:
         "_save_settings": {"current": "UniKitConfig"},
         "_build_updates_page": {"cfg": "UniKitConfig"},
         "_apply_update_result": {"res": "UpdateCheckResult"},
+        "_install_app_update": {"res": "UpdateCheckResult"},
     }
 
     window_path = REPO_ROOT / "src" / "unikit" / "interfaces" / "gui" / "window.py"
@@ -1040,7 +1041,10 @@ def test_update_checker_lts_alignment_cache_offline_and_url_guard(tmp_path: Path
     from unikit.core.updater import (
         GITHUB_RELEASES_PAGE_URL,
         UpdateChecker,
+        detect_host_os_lts,
+        extract_changelog_notes,
         lts_version_for_major,
+        major_for_lts_version,
         parse_semver,
         validate_github_url,
     )
@@ -1050,6 +1054,25 @@ def test_update_checker_lts_alignment_cache_offline_and_url_guard(tmp_path: Path
     assert parse_semver("not-a-ver") is None
     assert lts_version_for_major(1) == "26.04"
     assert lts_version_for_major(2) == "28.04"
+    assert major_for_lts_version("26.04") == 1
+    assert major_for_lts_version("28.04") == 2
+    assert major_for_lts_version("24.04") is None
+
+    os_rel_26 = tmp_path / "os-release-26"
+    os_rel_26.write_text('NAME="Ubuntu"\nVERSION_ID="26.04"\n', encoding="utf-8")
+    assert detect_host_os_lts(os_rel_26) == ("26.04", 1)
+
+    os_rel_28 = tmp_path / "os-release-28"
+    os_rel_28.write_text('NAME="Ubuntu"\nVERSION_ID="28.04"\n', encoding="utf-8")
+    assert detect_host_os_lts(os_rel_28) == ("28.04", 2)
+
+    extracted = extract_changelog_notes(
+        "## What's Changed\n\n### New Features\n- feat(updates): add self-update\n\n"
+        "## Install on Ubuntu 26.04 LTS (GNOME)\n\nsudo apt install ./unikit.deb\n"
+    )
+    assert "### New Features" in extracted
+    assert "feat(updates): add self-update" in extracted
+    assert "## Install on Ubuntu" not in extracted
 
     # Strict URL whitelist blocks arbitrary domains or foreign repos.
     assert validate_github_url(GITHUB_RELEASES_PAGE_URL) == GITHUB_RELEASES_PAGE_URL
@@ -1105,7 +1128,12 @@ def test_update_checker_lts_alignment_cache_offline_and_url_guard(tmp_path: Path
         fetch_calls.append(url)
         return sample_releases
 
-    checker = UpdateChecker(paths=paths, current_version="1.1.5", fetch_json_fn=_fake_fetch)
+    checker = UpdateChecker(
+        paths=paths,
+        current_version="1.1.5",
+        fetch_json_fn=_fake_fetch,
+        os_release_path=os_rel_26,
+    )
 
     # allow_network=False with empty cache returns clean not_checked without touching network.
     not_checked = asyncio.run(checker.check_for_updates(force=False, allow_network=False))
@@ -1133,12 +1161,29 @@ def test_update_checker_lts_alignment_cache_offline_and_url_guard(tmp_path: Path
 
     # Once locally upgraded to v1.2.0, cache automatically re-evaluates to up_to_date!
     upgraded_checker = UpdateChecker(
-        paths=paths, current_version="1.2.0", fetch_json_fn=_fake_fetch
+        paths=paths,
+        current_version="1.2.0",
+        fetch_json_fn=_fake_fetch,
+        os_release_path=os_rel_26,
     )
     up_to_date = asyncio.run(upgraded_checker.check_for_updates(force=False, allow_network=True))
     assert up_to_date.status == "up_to_date"
     assert up_to_date.update_available is False
     assert len(fetch_calls) == 1
+
+    # Once user upgrades their OS to 28.04 LTS, UpdateChecker automatically unlocks v2.0.0!
+    os28_checker = UpdateChecker(
+        paths=paths,
+        current_version="1.2.0",
+        fetch_json_fn=_fake_fetch,
+        os_release_path=os_rel_28,
+    )
+    lts_up = asyncio.run(os28_checker.check_for_updates(force=False, allow_network=True))
+    assert lts_up.status == "update_available"
+    assert lts_up.latest_version == "2.0.0"
+    assert lts_up.target_major == 2
+    assert lts_up.target_lts == "28.04"
+    assert lts_up.lts_upgrade_available is True
 
     # Offline / network failure returns clean status="offline" without raising.
     def _fail_fetch(_url: str, _timeout: float) -> object:
@@ -1203,6 +1248,12 @@ def test_cli_and_gui_controller_updates_and_auto_check_setting(
     assert cli_out["update_available"] is True
     assert cli_out["latest_version"] == "1.2.0"
 
+    assert run_cli(["update", "--install", "--dry-run", "--json"], services=services) == 0
+    dry_inst = json.loads(capsys.readouterr().out)
+    assert dry_inst["ok"] is True
+    assert dry_inst["dry_run"] is True
+    assert dry_inst["cleaned_temp"] is True
+
     gui = GuiController(services=services)
     assert gui.get_installed_version() == "1.1.5"
     res = asyncio.run(gui.check_app_updates(force=False))
@@ -1217,3 +1268,122 @@ def test_cli_and_gui_controller_updates_and_auto_check_setting(
 
     with pytest.raises(ValueError):
         gui.open_external_url("https://example.com/malicious")
+
+
+def test_daemon_self_update_sha256_lts_guard_and_temp_cleanup(tmp_path: Path) -> None:
+    """Verify daemon SelfUpdateApp enforces version validation, LTS guard, SHA-256, and temp cleanup."""
+    import hashlib
+
+    from unikit.daemon.handlers import build_default_daemon_handlers
+    from unikit.daemon.polkit import AuthorizationDecision
+    from unikit.daemon.service import (
+        DaemonValidationError,
+        UniKitDaemonService,
+    )
+
+    class _AllowAuthorizer:
+        async def require_authorization(self, sender_bus_name: str, action_id: str, **_kw):
+            return AuthorizationDecision(
+                authorized=True,
+                is_challenge=False,
+                action_id=action_id,
+                sender=sender_bus_name,
+            )
+
+    os_rel_26 = tmp_path / "os-release-26"
+    os_rel_26.write_text('ID=ubuntu\nVERSION_ID="26.04"\n', encoding="utf-8")
+
+    fake_deb_bytes = b"!<arch>\nfake-unikit-deb-payload-v1.2.1"
+    good_sha256 = hashlib.sha256(fake_deb_bytes).hexdigest()
+    good_sums = f"{good_sha256}  unikit_1.2.1-1_all.deb\n".encode()
+
+    observed_deb_paths: list[Path] = []
+    apt_calls: list[tuple[str, ...]] = []
+    pkg_field_value = {"Package": "unikit", "Architecture": "all"}
+    sums_override: dict[str, bytes] = {"sums": good_sums}
+
+    class _SelfUpdateRunner:
+        def which(self, binary: str) -> str | None:
+            return f"/usr/bin/{binary}" if binary in {"apt-get", "dpkg-deb"} else None
+
+        async def run(self, argv, *, env=None, timeout_seconds=30.0):
+            cmd = tuple(argv)
+            if cmd[0].endswith("dpkg-deb") and "--field" in cmd:
+                deb_p = Path(cmd[2])
+                assert deb_p.is_file()
+                observed_deb_paths.append(deb_p)
+                field = cmd[3]
+                return CommandResult(0, pkg_field_value[field] + "\n", "")
+            if cmd[0].endswith("apt-get"):
+                deb_p = Path(cmd[-1])
+                assert deb_p.is_file()
+                observed_deb_paths.append(deb_p)
+                apt_calls.append(cmd)
+                return CommandResult(0, "Setting up unikit (1.2.1-1) ...\n", "")
+            return CommandResult(0, "", "")
+
+    downloads: list[str] = []
+
+    def _fake_download(url: str, _timeout: float, _max_bytes: int) -> bytes:
+        downloads.append(url)
+        if url.endswith("SHA256SUMS.txt"):
+            return sums_override["sums"]
+        if url.endswith(".deb"):
+            return fake_deb_bytes
+        raise OSError(f"Unexpected URL: {url}")
+
+    handlers = build_default_daemon_handlers(
+        runner=_SelfUpdateRunner(),
+        os_release_path=os_rel_26,
+        download_bytes_fn=_fake_download,
+    )
+    service = UniKitDaemonService(
+        authorizer=_AllowAuthorizer(),
+        audit_logger=AuditLogger(tmp_path / "audit.jsonl"),
+        handlers=handlers,
+    )
+
+    # 1. Invalid / injection versions fail closed before auth or download.
+    for bad_ver in ("1.2.1; id", "https://evil.com/a.deb", "../1.2.1", "0.1.0"):
+        with pytest.raises(DaemonValidationError):
+            asyncio.run(service.self_update_app(":1.99", bad_ver, dry_run=False))
+    assert not downloads
+
+    # 2. LTS Guard blocks installing v2.0.0 on Ubuntu 26.04 LTS!
+    blocked = asyncio.run(service.self_update_app(":1.99", "2.0.0", dry_run=False))
+    assert blocked.ok is False
+    assert blocked.details["blocked_by_lts_guard"] is True
+    assert not downloads
+    assert not apt_calls
+
+    # 3. SHA-256 mismatch fails closed, never calls apt-get, and cleans temp dir!
+    sums_override["sums"] = f"{'0' * 64}  unikit_1.2.1-1_all.deb\n".encode()
+    bad_hash_res = asyncio.run(service.self_update_app(":1.99", "1.2.1", dry_run=False))
+    assert bad_hash_res.ok is False
+    assert bad_hash_res.details["stage"] == "verify_sha256"
+    assert not apt_calls
+
+    # 4. Wrong dpkg Package name fails closed and cleans up temp .deb!
+    sums_override["sums"] = good_sums
+    pkg_field_value["Package"] = "evil-pkg"
+    bad_pkg_res = asyncio.run(service.self_update_app(":1.99", "1.2.1", dry_run=False))
+    assert bad_pkg_res.ok is False
+    assert bad_pkg_res.details["stage"] == "verify_deb_metadata"
+    assert not apt_calls
+    assert observed_deb_paths
+    assert not observed_deb_paths[-1].exists()
+    assert not observed_deb_paths[-1].parent.exists()
+
+    # 5. Happy path: verifies SHA-256 + dpkg metadata, runs apt-get install, and DELETES temp files!
+    pkg_field_value["Package"] = "unikit"
+    observed_deb_paths.clear()
+    ok_res = asyncio.run(service.self_update_app(":1.99", "1.2.1", dry_run=False))
+    assert ok_res.ok is True
+    assert ok_res.details["sha256"] == good_sha256
+    assert ok_res.details["cleaned_temp"] is True
+    assert ok_res.details["restart_required"] is True
+    assert len(apt_calls) == 1
+    assert observed_deb_paths
+    for temp_deb in observed_deb_paths:
+        assert not temp_deb.exists(), "Downloaded .deb must be deleted after install!"
+        assert not temp_deb.parent.exists(), "Temp update directory must be deleted after install!"

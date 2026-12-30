@@ -1168,6 +1168,24 @@ class GuiController:
             token=token,
         )
 
+    async def install_app_update(
+        self,
+        version: str,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Download, SHA-256 verify, LTS-check, install, and clean up a UniKit update via daemon."""
+        assert self.services.updater is not None
+        stream = self.services.updater.install_update_job(
+            self.services.engine,
+            version,
+            dry_run=dry_run,
+            token=token,
+        )
+        return await self._consume(stream, on_event=on_event)
+
     async def set_auto_check_updates(
         self,
         enabled: bool,
@@ -1203,3 +1221,14 @@ class GuiController:
         argv = [opener, "open", safe_url] if Path(opener).name == "gio" else [opener, safe_url]
         subprocess.Popen(argv, start_new_session=True)
         return safe_url
+
+    def launch_fresh_gui(self) -> tuple[str, ...]:
+        """Spawn a detached fresh UniKit GUI process after a verified self-update."""
+        import sys
+
+        gui_bin = shutil.which("unikit-gui")
+        argv: tuple[str, ...] = (
+            (gui_bin,) if gui_bin else (sys.executable, "-m", "unikit.interfaces.gui")
+        )
+        subprocess.Popen(argv, start_new_session=True)
+        return argv
