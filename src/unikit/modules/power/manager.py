@@ -11,6 +11,7 @@ from unikit.backends.power_lenovo import (
     PowerStatus,
     PowerValidationError,
 )
+from unikit.backends.zram import ZramBackend, ZramStatus
 from unikit.core.dbus_client import PrivilegedDaemonClient
 from unikit.core.engine import UniKitEngine
 from unikit.core.events import CancellationToken, ProgressEvent
@@ -50,15 +51,21 @@ class PowerManager:
         *,
         engine: UniKitEngine | None = None,
         backend: LenovoPowerBackend | None = None,
+        zram_backend: ZramBackend | None = None,
         daemon_client: PrivilegedDaemonClient | None = None,
     ) -> None:
         self.engine = engine or UniKitEngine()
         self.backend = backend or LenovoPowerBackend()
+        self.zram_backend = zram_backend or ZramBackend()
         self._daemon_client = daemon_client
 
     async def get_status(self, *, token: CancellationToken | None = None) -> PowerStatus:
         """Read current thermal profile and Lenovo battery charging capabilities."""
         return await self.backend.read_status(token=token)
+
+    async def get_zram_status(self, *, token: CancellationToken | None = None) -> ZramStatus:
+        """Read current ZRAM memory compression, RAM total, and swap status."""
+        return await self.zram_backend.inspect_status(token=token)
 
     def set_performance_profile_job(
         self,
@@ -177,6 +184,94 @@ class PowerManager:
         return self.engine.run_job(
             action="power.set_charging_mode",
             target=selected.value,
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+    def set_zram_enabled_job(
+        self,
+        enabled: bool,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Enable or disable ZRAM memory compression (systemd-zram-generator) via daemon."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+        repair_action = "zram-enable" if enabled else "zram-disable"
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if effective_dry_run:
+                status = await self.zram_backend.inspect_status(token=cancel_token)
+                if enabled and status.legacy_zram_config_installed:
+                    msg = (
+                        "Blocked: legacy 'zram-config' is installed. Remove 'zram-config' first "
+                        "to prevent conflicting ZRAM services."
+                    )
+                    yield ProgressEvent(
+                        job_id=job_id,
+                        message=msg,
+                        percent=95.0,
+                        payload={
+                            "ok": False,
+                            "dry_run": True,
+                            "action": repair_action,
+                            "message": msg,
+                        },
+                    )
+                    return
+                msg = (
+                    "Dry run: would install systemd-zram-generator (if missing), write "
+                    "/etc/systemd/zram-generator.conf.d/99-unikit-zram.conf (zstd, min(ram/2, 8 GiB)), "
+                    "and start zram0 without touching disk swap."
+                    if enabled
+                    else "Dry run: would stop zram0 and remove /etc/systemd/zram-generator.conf.d/99-unikit-zram.conf."
+                )
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message=msg,
+                    percent=95.0,
+                    payload={"ok": True, "dry_run": True, "action": repair_action, "message": msg},
+                )
+                return
+
+            yield ProgressEvent(
+                job_id=job_id,
+                message=(
+                    "Enabling ZRAM memory compression (awaiting PolicyKit)..."
+                    if enabled
+                    else "Disabling ZRAM memory compression (awaiting PolicyKit)..."
+                ),
+                percent=None,
+            )
+            if self._daemon_client is not None:
+                response = await self._daemon_client.run_system_repair(
+                    repair_action, dry_run=False, token=cancel_token
+                )
+            else:
+                async with PrivilegedDaemonClient() as client:
+                    response = await client.run_system_repair(
+                        repair_action, dry_run=False, token=cancel_token
+                    )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=response.message,
+                percent=95.0,
+                payload={
+                    "ok": response.ok,
+                    "dry_run": False,
+                    "action": repair_action,
+                    "message": response.message,
+                    **response.details,
+                },
+            )
+
+        return self.engine.run_job(
+            action="power.zram_enable" if enabled else "power.zram_disable",
+            target="zram0",
             worker=worker,
             dry_run=effective_dry_run,
             token=token,

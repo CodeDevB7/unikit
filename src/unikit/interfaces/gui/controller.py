@@ -10,11 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from unikit.backends.autostart import StartupAppEntry
 from unikit.backends.base import CleanCandidate, InstalledApp
 from unikit.backends.network_dns import DnsStatus
 from unikit.backends.power_lenovo import PowerStatus
+from unikit.backends.zram import ZramStatus
 from unikit.core.config import UniKitConfig
 from unikit.core.events import CancellationToken, ProgressEvent
+from unikit.core.support_summary import build_safe_system_summary
 from unikit.core.updater import (
     UpdateCheckResult,
     get_installed_version,
@@ -1232,3 +1235,114 @@ class GuiController:
         )
         subprocess.Popen(argv, start_new_session=True)
         return argv
+
+    async def load_zram_status(self, *, token: CancellationToken | None = None) -> ZramStatus:
+        """Inspect ZRAM memory compression, RAM total, and disk swap status."""
+        assert self.services.power is not None
+        return await self.services.power.get_zram_status(token=token)
+
+    async def set_zram_enabled(
+        self,
+        enabled: bool,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Enable or disable ZRAM memory compression (systemd-zram-generator) via daemon."""
+        assert self.services.power is not None
+        stream = self.services.power.set_zram_enabled_job(
+            enabled, dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
+    async def install_office_fonts(
+        self,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Install open-source Office-compatible fonts (Carlito, Caladea, Liberation2) via daemon."""
+        assert self.services.sources is not None
+        stream = self.services.sources.install_office_fonts_job(
+            dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
+    async def is_appimage_fuse2_installed(
+        self, *, token: CancellationToken | None = None
+    ) -> bool:
+        """Check whether libfuse2t64/libfuse2 is installed for AppImage execution."""
+        return await self.services.apps.is_appimage_fuse2_installed(token=token)
+
+    async def register_appimage(
+        self,
+        source_path: Path,
+        *,
+        display_name: str | None = None,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Copy an .AppImage into ~/Applications (chmod +x) and add an Application Menu shortcut."""
+        stream = self.services.apps.register_appimage_job(
+            source_path, display_name=display_name, dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
+    async def install_appimage_fuse2(
+        self,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Install libfuse2t64 cleanly via daemon (safe alongside fuse3 & Ubuntu GNOME)."""
+        stream = self.services.apps.install_appimage_fuse2_job(
+            dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
+    async def load_startup_apps(
+        self, *, token: CancellationToken | None = None
+    ) -> list[StartupAppEntry]:
+        """List non-essential user and system FreeDesktop startup applications."""
+        return await self.services.apps.list_startup_apps(token=token)
+
+    async def set_startup_app_enabled(
+        self,
+        desktop_id: str,
+        enabled: bool,
+        *,
+        dry_run: bool = True,
+        token: CancellationToken | None = None,
+        on_event: EventCallback | None = None,
+    ) -> list[ProgressEvent]:
+        """Enable or disable a startup application safely in ~/.config/autostart/."""
+        stream = self.services.apps.set_startup_app_enabled_job(
+            desktop_id, enabled, dry_run=dry_run, token=token
+        )
+        return await self._consume(stream, on_event=on_event)
+
+    async def build_safe_system_summary(
+        self, *, token: CancellationToken | None = None
+    ) -> str:
+        """Build a privacy-sanitized Markdown system summary for GitHub bug reports."""
+        report = await self.services.doctor.run_checks(token=token)
+        gpu_overview = (
+            await self.services.gpu.get_overview(token=token)
+            if self.services.gpu is not None
+            else None
+        )
+        zram_st = (
+            await self.services.power.get_zram_status(token=token)
+            if self.services.power is not None
+            else None
+        )
+        return build_safe_system_summary(
+            app_version=self.get_installed_version(),
+            gpu_overview=gpu_overview,
+            zram_status=zram_st,
+            doctor_report=report,
+        )

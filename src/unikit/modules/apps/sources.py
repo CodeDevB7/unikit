@@ -82,12 +82,21 @@ class SnapRemovalPreflight:
     snap_store_installed: bool = False
 
 
+OFFICE_FONT_PACKAGES: tuple[str, ...] = (
+    "fonts-crosextra-carlito",
+    "fonts-crosextra-caladea",
+    "fonts-liberation2",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class PackageSourcesStatus:
-    """Combined Flatpak and Snap status snapshot for Ubuntu systems."""
+    """Combined Flatpak, Snap, and Office Fonts status snapshot for Ubuntu systems."""
 
     flatpak: FlatpakSetupStatus
     snap: SnapRemovalPreflight
+    office_fonts_installed: bool = False
+    missing_office_fonts: tuple[str, ...] = ()
 
 
 def _check_cancelled(token: CancellationToken | None, operation: str) -> None:
@@ -273,7 +282,17 @@ class PackageSourceManager:
             snap_store_installed=snap_store_installed,
         )
 
-        return PackageSourcesStatus(flatpak=flatpak_status, snap=snap_preflight)
+        missing_fonts: list[str] = []
+        for font_pkg in OFFICE_FONT_PACKAGES:
+            if not await self._is_dpkg_installed(font_pkg, token=token):
+                missing_fonts.append(font_pkg)
+
+        return PackageSourcesStatus(
+            flatpak=flatpak_status,
+            snap=snap_preflight,
+            office_fonts_installed=(len(missing_fonts) == 0),
+            missing_office_fonts=tuple(missing_fonts),
+        )
 
     def setup_flatpak_job(
         self,
@@ -594,12 +613,80 @@ class PackageSourceManager:
             token=token,
         )
 
+    def install_office_fonts_job(
+        self,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Install open-source metric-compatible Office fonts (Calibri/Cambria/Arial/Times) via daemon."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if effective_dry_run:
+                msg = (
+                    "Dry run: would install open-source Office-compatible fonts "
+                    "(fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-liberation2). "
+                    "Desktop UI fonts remain untouched."
+                )
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message=msg,
+                    percent=95.0,
+                    payload={
+                        "action": "install-office-fonts",
+                        "packages": list(OFFICE_FONT_PACKAGES),
+                        "dry_run": True,
+                        "ok": True,
+                    },
+                )
+                return
+
+            yield ProgressEvent(
+                job_id=job_id,
+                message="Installing Office-compatible fonts via PolicyKit daemon...",
+                percent=None,
+            )
+            if self._daemon_client is not None:
+                response = await self._daemon_client.run_system_repair(
+                    "install-office-fonts", dry_run=False, token=cancel_token
+                )
+            else:
+                async with PrivilegedDaemonClient() as client:
+                    response = await client.run_system_repair(
+                        "install-office-fonts", dry_run=False, token=cancel_token
+                    )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=response.message,
+                percent=95.0,
+                payload={
+                    "action": "install-office-fonts",
+                    "packages": list(OFFICE_FONT_PACKAGES),
+                    "ok": response.ok,
+                    "dry_run": False,
+                    "details": response.details,
+                },
+            )
+
+        return self.engine.run_job(
+            action="sources.install_office_fonts",
+            target="office-fonts",
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
 
 __all__ = [
     "BROWSER_INSTALL_ACTIONS",
     "FIREFOX_HUNSPELL_MOUNT",
     "FLATHUB_REPO_URL",
     "NOSNAP_PREF_PATH",
+    "OFFICE_FONT_PACKAGES",
     "FlatpakSetupStatus",
     "PackageSourceError",
     "PackageSourceManager",

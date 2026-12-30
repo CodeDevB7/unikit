@@ -100,7 +100,7 @@ jobs:
                       assert win.page_stack.get_visible_child_name() == item.id, item.id
                       visited.append(item.id)
                   win.select_page("apps")
-                  for sub in ("installed", "sources", "browsers"):
+                  for sub in ("installed", "sources", "browsers", "startup"):
                       win.apps_stack.set_visible_child_name(sub)
                       assert win.apps_stack.get_visible_child_name() == sub
                   win.select_page("integrations")

@@ -58,6 +58,7 @@ from unikit.backends.snapshots import (
     find_incomplete_timeshift_snapshots,
     is_process_running,
 )
+from unikit.backends.zram import ZRAM_DROPIN_PATH, render_zram_dropin
 from unikit.core.events import CancellationToken
 from unikit.core.updater import (
     GITHUB_REPO,
@@ -841,6 +842,7 @@ def build_default_daemon_handlers(
     dri_by_path_dir: Path = Path("/dev/dri/by-path"),
     caller_home_dir: Path | None = None,
     download_bytes_fn: Callable[[str, float, int], bytes] | None = None,
+    zram_dropin_path: Path = ZRAM_DROPIN_PATH,
 ) -> DaemonActionHandlers:
     """Create the default production DaemonActionHandlers with injectable test boundaries."""
     cmd: DaemonCommandRunner = runner or _AptLockAwareRunner()
@@ -2219,6 +2221,214 @@ def build_default_daemon_handlers(
                 message=f"Enabled NVIDIA sleep/resume services ({', '.join(existing_units)}).",
                 dry_run=False,
                 details=details,
+            )
+
+        if action == "install-office-fonts":
+            font_pkgs = [
+                "fonts-crosextra-carlito",
+                "fonts-crosextra-caladea",
+                "fonts-liberation2",
+            ]
+            install_argv = with_apt_lock_timeout(
+                ["/usr/bin/apt-get", "-y", "install", "--", *font_pkgs]
+            )
+            if is_dry:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        "Dry run validated installing open-source Office metric-compatible fonts "
+                        "(Carlito/Calibri, Caladea/Cambria, Liberation2/Arial & Times New Roman). "
+                        "Desktop UI fonts remain untouched."
+                    ),
+                    dry_run=True,
+                    details={"repair_action": action, "packages": font_pkgs},
+                )
+            inst_res = await cmd.run(install_argv, env=NONINTERACTIVE_ENV, timeout_seconds=300.0)
+            if inst_res.returncode != 0:
+                detail = _bounded(inst_res.stderr or inst_res.stdout) or f"exit code {inst_res.returncode}"
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=f"Office fonts installation failed: {detail}",
+                    dry_run=False,
+                    details={"repair_action": action, "packages": font_pkgs, "returncode": inst_res.returncode},
+                )
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.run_system_repair",
+                message=(
+                    "Installed Office-compatible fonts (Carlito/Calibri, Caladea/Cambria, "
+                    "Liberation2/Arial & Times New Roman). Restart LibreOffice to use them."
+                ),
+                dry_run=False,
+                details={"repair_action": action, "packages": font_pkgs},
+            )
+
+        if action == "install-appimage-fuse2":
+            # Strictly install ONLY libfuse2t64 (zero conflict with fuse3 or ubuntu-desktop).
+            fuse_pkgs = ["libfuse2t64"]
+            install_argv = with_apt_lock_timeout(
+                ["/usr/bin/apt-get", "-y", "install", "--", *fuse_pkgs]
+            )
+            if is_dry:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        "Dry run validated installing libfuse2t64 (AppImage FUSE2 runtime library; "
+                        "safe alongside fuse3 and Ubuntu GNOME)."
+                    ),
+                    dry_run=True,
+                    details={"repair_action": action, "packages": fuse_pkgs},
+                )
+            inst_res = await cmd.run(install_argv, env=NONINTERACTIVE_ENV, timeout_seconds=240.0)
+            if inst_res.returncode != 0:
+                detail = _bounded(inst_res.stderr or inst_res.stdout) or f"exit code {inst_res.returncode}"
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=f"Failed to install libfuse2t64: {detail}",
+                    dry_run=False,
+                    details={"repair_action": action, "packages": fuse_pkgs, "returncode": inst_res.returncode},
+                )
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.run_system_repair",
+                message="Installed libfuse2t64 cleanly for AppImage compatibility.",
+                dry_run=False,
+                details={"repair_action": action, "packages": fuse_pkgs},
+            )
+
+        if action == "zram-enable":
+            if await _is_apt_installed("zram-config"):
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=(
+                        "Legacy 'zram-config' is currently installed. Remove 'zram-config' first "
+                        "to prevent conflicting ZRAM managers before enabling systemd-zram-generator."
+                    ),
+                    dry_run=is_dry,
+                    details={"repair_action": action, "conflict": "zram-config"},
+                )
+            dropin_text = render_zram_dropin()
+            if is_dry:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Dry run validated installing systemd-zram-generator, writing "
+                        f"{zram_dropin_path} (zstd, min(ram/2, 8 GiB), priority 100), and "
+                        "starting dev-zram0.swap (existing disk swap untouched)."
+                    ),
+                    dry_run=True,
+                    details={"repair_action": action, "dropin_path": str(zram_dropin_path)},
+                )
+            if not await _is_apt_installed("systemd-zram-generator"):
+                inst_res = await cmd.run(
+                    with_apt_lock_timeout(
+                        ["/usr/bin/apt-get", "-y", "install", "--", "systemd-zram-generator"]
+                    ),
+                    env=NONINTERACTIVE_ENV,
+                    timeout_seconds=300.0,
+                )
+                if inst_res.returncode != 0:
+                    detail = _bounded(inst_res.stderr or inst_res.stdout) or f"exit code {inst_res.returncode}"
+                    return DaemonActionResult(
+                        ok=False,
+                        action="daemon.run_system_repair",
+                        message=f"Failed to install systemd-zram-generator: {detail}",
+                        dry_run=False,
+                        details={"repair_action": action, "returncode": inst_res.returncode},
+                    )
+            await asyncio.to_thread(_atomic_write_text, zram_dropin_path, dropin_text, mode=0o644)
+            await cmd.run(
+                ["/usr/bin/systemctl", "daemon-reload"],
+                env=LC_ALL_ENV,
+                timeout_seconds=30.0,
+            )
+            start_res = await cmd.run(
+                ["/usr/bin/systemctl", "start", "dev-zram0.swap"],
+                env=LC_ALL_ENV,
+                timeout_seconds=30.0,
+            )
+            if start_res.returncode != 0:
+                detail = _bounded(start_res.stderr or start_res.stdout) or f"exit code {start_res.returncode}"
+                return DaemonActionResult(
+                    ok=False,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Wrote {zram_dropin_path.name}, but activating dev-zram0.swap failed: {detail}. "
+                        "A reboot may be needed if zram0 was already held by another service."
+                    ),
+                    dry_run=False,
+                    details={"repair_action": action, "dropin_path": str(zram_dropin_path)},
+                )
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.run_system_repair",
+                message=(
+                    f"Enabled ZRAM memory compression (zstd, min(ram/2, 8 GiB)) via "
+                    f"{zram_dropin_path.name} and activated dev-zram0.swap immediately."
+                ),
+                dry_run=False,
+                details={"repair_action": action, "dropin_path": str(zram_dropin_path)},
+            )
+
+        if action == "zram-disable":
+            if is_dry:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Dry run validated stopping dev-zram0.swap and "
+                        f"removing {zram_dropin_path} (existing disk swap untouched)."
+                    ),
+                    dry_run=True,
+                    details={"repair_action": action, "dropin_path": str(zram_dropin_path)},
+                )
+            stop_swap_res = await cmd.run(
+                ["/usr/bin/systemctl", "stop", "dev-zram0.swap"],
+                env=LC_ALL_ENV,
+                timeout_seconds=60.0,
+            )
+            await cmd.run(
+                ["/usr/bin/systemctl", "stop", "systemd-zram-setup@zram0.service"],
+                env=LC_ALL_ENV,
+                timeout_seconds=60.0,
+            )
+            await asyncio.to_thread(zram_dropin_path.unlink, missing_ok=True)
+            await cmd.run(
+                ["/usr/bin/systemctl", "daemon-reload"],
+                env=LC_ALL_ENV,
+                timeout_seconds=30.0,
+            )
+            if stop_swap_res.returncode != 0:
+                return DaemonActionResult(
+                    ok=True,
+                    action="daemon.run_system_repair",
+                    message=(
+                        f"Removed {zram_dropin_path.name}. ZRAM could not be deactivated "
+                        "immediately (likely due to active memory pages) and will remain "
+                        "disabled after your next reboot. Existing disk swap is unchanged."
+                    ),
+                    dry_run=False,
+                    details={
+                        "repair_action": action,
+                        "dropin_path": str(zram_dropin_path),
+                        "reboot_recommended": True,
+                    },
+                )
+            return DaemonActionResult(
+                ok=True,
+                action="daemon.run_system_repair",
+                message=(
+                    f"Disabled ZRAM memory compression (dev-zram0.swap stopped) and removed "
+                    f"{zram_dropin_path.name}. Existing disk swap remains unchanged."
+                ),
+                dry_run=False,
+                details={"repair_action": action, "dropin_path": str(zram_dropin_path)},
             )
 
         if action == "waydroid-ufw":

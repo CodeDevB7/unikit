@@ -370,6 +370,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 "installed": self._refresh_apps,
                 "sources": self._refresh_package_sources,
                 "browsers": self._refresh_browsers_status,
+                "startup": self._refresh_startup_apps,
             }
             loader = loaders.get(sub or "installed")
             if loader is not None:
@@ -831,12 +832,21 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
             app_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             app_actions.set_halign(Gtk.Align.END)
+            add_appimage_btn = _make_button(_("Add AppImage..."), suggested=True)
+            add_appimage_btn.set_tooltip_text(
+                _(
+                    "Copy any downloaded .AppImage into ~/Applications, make it executable, "
+                    "and add it to the Application Menu."
+                )
+            )
+            add_appimage_btn.connect("clicked", lambda _b: self._add_appimage_dialog())
             uninstall_btn = _make_button(_("Uninstall..."), destructive=True)
             uninstall_btn.connect("clicked", lambda _b: self._uninstall_selected_app())
             sandbox_btn = _make_button(_("Sandbox Permissions..."))
             sandbox_btn.connect("clicked", lambda _b: self._edit_selected_sandbox_permissions())
             deep_clean_btn = _make_button(_("Safe Deep-Clean..."))
             deep_clean_btn.connect("clicked", lambda _b: self._preview_selected_deep_clean())
+            app_actions.append(add_appimage_btn)
             app_actions.append(uninstall_btn)
             app_actions.append(sandbox_btn)
             app_actions.append(deep_clean_btn)
@@ -885,6 +895,25 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             restore_snap_btn.connect("clicked", lambda _b: self._restore_snap())
             snap_group.add(_make_button_box([rm_snap_btn, restore_snap_btn]))
             src_page.add(snap_group)
+
+            fonts_group = Adw.PreferencesGroup(
+                title=_esc(_("Office & Windows Document Fonts")),
+                description=_esc(
+                    _(
+                        "Open-source metric-compatible fonts (Carlito ≈ Calibri, Caladea ≈ Cambria, "
+                        "Liberation2 ≈ Arial & Times New Roman) for LibreOffice. Never alters GNOME UI fonts."
+                    )
+                ),
+            )
+            self.office_fonts_status_label = _make_info_card(
+                _("Checking installed Office-compatible font packages...")
+            )
+            fonts_group.add(self.office_fonts_status_label)
+            self.office_fonts_install_btn = _make_button(_("Install Office Fonts"), suggested=True)
+            self.office_fonts_install_btn.connect("clicked", lambda _b: self._install_office_fonts())
+            fonts_group.add(_make_button_box([self.office_fonts_install_btn]))
+            src_page.add(fonts_group)
+
             stack.add_titled_with_icon(
                 src_page, "sources", _("Package Sources"), "system-software-install-symbolic"
             )
@@ -925,6 +954,42 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             stack.add_titled_with_icon(
                 br_page, "browsers", _("Web Browsers"), "web-browser-symbolic"
             )
+
+            # --- Sub-tab 4: Startup Apps (FreeDesktop Autostart) ---
+            st_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            st_box.set_margin_top(8)
+            st_box.set_margin_bottom(12)
+            st_box.set_margin_start(16)
+            st_box.set_margin_end(16)
+
+            st_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.startup_summary_label = Gtk.Label(
+                label=_(
+                    "Manage apps that start when you log in (~/.config/autostart/). "
+                    "Essential GNOME, audio, and security daemons are hidden and protected."
+                )
+            )
+            self.startup_summary_label.set_xalign(0.0)
+            self.startup_summary_label.set_wrap(True)
+            self.startup_summary_label.set_hexpand(True)
+            self.startup_summary_label.add_css_class("dim-label")
+            st_refresh_btn = _make_button(_("Refresh Startup Apps"))
+            st_refresh_btn.connect("clicked", lambda _b: self._refresh_startup_apps())
+            st_top.append(self.startup_summary_label)
+            st_top.append(st_refresh_btn)
+            st_box.append(st_top)
+
+            self.startup_list = Gtk.ListBox()
+            self.startup_list.set_selection_mode(Gtk.SelectionMode.NONE)
+            self.startup_list.add_css_class("boxed-list")
+            st_scroll = Gtk.ScrolledWindow()
+            st_scroll.set_vexpand(True)
+            st_scroll.set_child(self.startup_list)
+            st_box.append(st_scroll)
+            stack.add_titled_with_icon(
+                st_box, "startup", _("Startup Apps"), "system-run-symbolic"
+            )
+
             stack.connect("notify::visible-child-name", self._on_apps_subtab_changed)
 
             return outer
@@ -1327,12 +1392,195 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 for w in snap.warnings:
                     snap_lines.append(f"! {w}")
                 self.snap_status_label.set_text("\n".join(snap_lines))
+                if status.office_fonts_installed:
+                    self.office_fonts_status_label.set_text(
+                        _(
+                            "Status: Installed (fonts-crosextra-carlito, fonts-crosextra-caladea, "
+                            "fonts-liberation2). LibreOffice documents using Calibri, Cambria, Arial, "
+                            "or Times New Roman will keep accurate spacing."
+                        )
+                    )
+                    self.office_fonts_install_btn.set_label(_("Office Fonts Installed"))
+                    self.office_fonts_install_btn.set_sensitive(False)
+                else:
+                    missing_str = ", ".join(status.missing_office_fonts) or "office font packages"
+                    self.office_fonts_status_label.set_text(
+                        _(
+                            "Status: Not installed (missing: {}). Click 'Install Office Fonts' "
+                            "to install open-source Calibri/Cambria/Arial/Times equivalents without EULA prompts."
+                        ).format(missing_str)
+                    )
+                    self.office_fonts_install_btn.set_label(_("Install Office Fonts"))
+                    self.office_fonts_install_btn.set_sensitive(True)
                 self._set_status(_("Package sources status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_package_sources(token=token),
                 _done,
-                status_text=_("Inspecting Flatpak and Snap status..."),
+                status_text=_("Inspecting Flatpak, Snap, and Office fonts status..."),
+            )
+
+        def _install_office_fonts(self) -> None:
+            dry_run = self._is_dry_run()
+            self._start_worker(
+                lambda token, emit: self.controller.install_office_fonts(
+                    dry_run=dry_run, token=token, on_event=emit
+                ),
+                lambda events: self._report_job_result(
+                    events,
+                    _("Office-compatible fonts installed."),
+                    refresh_cb=self._refresh_package_sources,
+                    show_dialog=True,
+                ),
+                status_text=(
+                    _("Previewing Office fonts installation...")
+                    if dry_run
+                    else _("Installing open-source Office-compatible fonts...")
+                ),
+                cancellable=dry_run,
+            )
+
+        def _add_appimage_dialog(self) -> None:
+            fd = Gtk.FileDialog(title=_("Select .AppImage File"))
+            f_appimg = Gtk.FileFilter()
+            f_appimg.set_name(_("AppImage Files (*.AppImage)"))
+            f_appimg.add_pattern("*.AppImage")
+            f_appimg.add_pattern("*.appimage")
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(f_appimg)
+            fd.set_filters(filters)
+
+            def _on_picked(dialog: Gtk.FileDialog, async_res: Any) -> None:
+                try:
+                    gfile = dialog.open_finish(async_res)
+                except Exception:  # noqa: BLE001 — user cancelled file picker
+                    return
+                if gfile is None or not gfile.get_path():
+                    return
+                chosen = Path(gfile.get_path())
+                dry_run = self._is_dry_run()
+
+                def _after_register(events: list[ProgressEvent]) -> None:
+                    self._report_job_result(
+                        events,
+                        _("AppImage integrated."),
+                        refresh_cb=self._refresh_apps,
+                        show_dialog=True,
+                    )
+                    detail_ev = next((ev for ev in reversed(events) if ev.payload), None)
+                    payload = detail_ev.payload if detail_ev else {}
+                    if (
+                        not dry_run
+                        and payload.get("ok") is True
+                        and payload.get("fuse2_installed") is False
+                    ):
+                        def _install_fuse2() -> None:
+                            self._start_worker(
+                                lambda token, emit: self.controller.install_appimage_fuse2(
+                                    dry_run=False, token=token, on_event=emit
+                                ),
+                                lambda evs: self._report_job_result(
+                                    evs,
+                                    _("libfuse2t64 installed."),
+                                    show_dialog=True,
+                                ),
+                                status_text=_("Installing libfuse2t64 for AppImage compatibility..."),
+                                cancellable=False,
+                            )
+
+                        self._confirm_dialog(
+                            _("Install libfuse2t64 for AppImage Compatibility?"),
+                            _(
+                                "Your AppImage was added to ~/Applications and the Application Menu, "
+                                "but 'libfuse2t64' is not installed on this system.\n\n"
+                                "Some older AppImages require libfuse2t64 to launch. Install "
+                                "libfuse2t64 now via PolicyKit? (Safe alongside fuse3 and Ubuntu GNOME.)"
+                            ),
+                            _install_fuse2,
+                            confirm_label=_("Install libfuse2t64"),
+                        )
+
+                self._start_worker(
+                    lambda token, emit: self.controller.register_appimage(
+                        chosen, dry_run=dry_run, token=token, on_event=emit
+                    ),
+                    _after_register,
+                    status_text=(
+                        _("Previewing AppImage integration...")
+                        if dry_run
+                        else _("Copying AppImage to ~/Applications and adding menu entry...")
+                    ),
+                    cancellable=True,
+                )
+
+            fd.open(self, None, _on_picked)
+
+        def _refresh_startup_apps(self) -> None:
+            def _done(entries: list[Any]) -> None:
+                _clear_listbox(self.startup_list)
+                if not entries:
+                    empty_row = Adw.ActionRow(
+                        title=_("No user-manageable startup applications found"),
+                        subtitle=_(
+                            "Essential GNOME and system daemons are intentionally hidden and protected."
+                        ),
+                        use_markup=False,
+                    )
+                    self.startup_list.append(empty_row)
+                    self._set_status(_("Startup applications checked (0 entries)."))
+                    return
+
+                for entry in entries:
+                    state_txt = _("Enabled") if entry.enabled else _("Disabled")
+                    scope_txt = _("User") if entry.scope == "user" else _("System")
+                    sub_parts = [f"[{state_txt}]", f"{scope_txt} • {entry.desktop_id}"]
+                    if entry.comment:
+                        sub_parts.append(entry.comment)
+                    row = Adw.ActionRow(
+                        title=entry.name,
+                        subtitle=" — ".join(sub_parts),
+                        use_markup=False,
+                    )
+                    row.set_subtitle_lines(2)
+                    toggle_btn = _make_button(
+                        _("Disable") if entry.enabled else _("Enable"),
+                        suggested=(not entry.enabled),
+                    )
+                    target_enabled = not entry.enabled
+                    toggle_btn.connect(
+                        "clicked",
+                        lambda _b, did=entry.desktop_id, en=target_enabled: self._toggle_startup_app(
+                            did, en
+                        ),
+                    )
+                    row.add_suffix(toggle_btn)
+                    self.startup_list.append(row)
+                self._set_status(_("Loaded {} startup application(s).").format(len(entries)))
+
+            self._start_worker(
+                lambda token, _emit: self.controller.load_startup_apps(token=token),
+                _done,
+                status_text=_("Scanning FreeDesktop startup applications..."),
+            )
+
+        def _toggle_startup_app(self, desktop_id: str, enabled: bool) -> None:
+            dry_run = self._is_dry_run()
+            self._start_worker(
+                lambda token, emit: self.controller.set_startup_app_enabled(
+                    desktop_id, enabled, dry_run=dry_run, token=token, on_event=emit
+                ),
+                lambda events: self._report_job_result(
+                    events,
+                    _("Startup application updated."),
+                    refresh_cb=self._refresh_startup_apps,
+                    show_dialog=dry_run,
+                ),
+                status_text=(
+                    _("Previewing startup app change...")
+                    if dry_run
+                    else _("Updating startup application...")
+                ),
+                cancellable=True,
             )
 
         def _setup_flatpak(self) -> None:
@@ -2197,10 +2445,31 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self.battery_group.add(_make_button_box([bat_btn]))
             self.battery_group.set_visible(False)
             page.add(self.battery_group)
+
+            zram_group = Adw.PreferencesGroup(
+                title=_esc(_("ZRAM Memory Compression (Anti-Freeze)")),
+                description=_esc(
+                    _(
+                        "Uses official systemd-zram-generator (zstd, min(ram/2, 8 GiB), priority 100) "
+                        "to keep your desktop responsive under heavy RAM load without modifying /etc/fstab or disk swap."
+                    )
+                ),
+            )
+            self.zram_status_label = _make_info_card(
+                _("Checking ZRAM memory compression and RAM/swap status...")
+            )
+            zram_group.add(self.zram_status_label)
+            self.zram_enable_btn = _make_button(_("Enable ZRAM"), suggested=True)
+            self.zram_enable_btn.connect("clicked", lambda _b: self._set_zram_enabled(True))
+            self.zram_disable_btn = _make_button(_("Disable ZRAM"))
+            self.zram_disable_btn.connect("clicked", lambda _b: self._set_zram_enabled(False))
+            zram_group.add(_make_button_box([self.zram_enable_btn, self.zram_disable_btn]))
+            page.add(zram_group)
             return page
 
         def _refresh_power(self) -> None:
-            def _done(st: Any) -> None:
+            def _done(pair: Any) -> None:
+                st, zram_st = pair
                 prof = st.current_profile.value if st.current_profile else "unknown"
                 mode = (
                     st.current_charging_mode.value
@@ -2287,12 +2556,58 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         self._battery_mode_vals,
                         st.current_charging_mode.value,
                     )
-                self._set_status(_("Power and battery status updated."))
+
+                zram_lines = [zram_st.summary]
+                if zram_st.disk_swap_bytes > 0:
+                    zram_lines.append(
+                        _("Existing disk swap: {} (preserved untouched)").format(
+                            format_bytes(zram_st.disk_swap_bytes)
+                        )
+                    )
+                self.zram_status_label.set_text("\n".join(zram_lines))
+                self.zram_enable_btn.set_sensitive(not zram_st.active)
+                self.zram_disable_btn.set_sensitive(
+                    bool(zram_st.active or zram_st.dropin_present)
+                )
+                self._set_status(_("Power, battery, and ZRAM status updated."))
+
+            async def _load_power_and_zram(token: CancellationToken, _emit: Any) -> tuple[Any, Any]:
+                st = await self.controller.load_power(token=token)
+                zram_st = await self.controller.load_zram_status(token=token)
+                return st, zram_st
 
             self._start_worker(
-                lambda token, _emit: self.controller.load_power(token=token),
+                _load_power_and_zram,
                 _done,
-                status_text=_("Inspecting power profile and battery hardware..."),
+                status_text=_("Inspecting power profile, battery, and ZRAM status..."),
+            )
+
+        def _set_zram_enabled(self, enabled: bool) -> None:
+            dry_run = self._is_dry_run()
+            self._start_worker(
+                lambda token, emit: self.controller.set_zram_enabled(
+                    enabled, dry_run=dry_run, token=token, on_event=emit
+                ),
+                lambda events: self._report_job_result(
+                    events,
+                    _(
+                        "ZRAM memory compression enabled."
+                        if enabled
+                        else "ZRAM memory compression disabled."
+                    ),
+                    refresh_cb=self._refresh_power,
+                    show_dialog=True,
+                ),
+                status_text=(
+                    _("Previewing ZRAM configuration...")
+                    if dry_run
+                    else (
+                        _("Enabling ZRAM memory compression...")
+                        if enabled
+                        else _("Disabling ZRAM memory compression...")
+                    )
+                ),
+                cancellable=dry_run,
             )
 
         def _apply_power_profile(self) -> None:
@@ -3520,7 +3835,16 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             )
             issues_btn = _make_button(_("Report a Bug"))
             issues_btn.connect("clicked", lambda _b: self._open_github_link(GITHUB_ISSUES_URL))
-            about_group.add(_make_button_box([repo_btn, releases_btn, issues_btn]))
+            summary_btn = _make_button(_("Copy Safe System Summary"), suggested=True)
+            summary_btn.set_tooltip_text(
+                _(
+                    "Copies a privacy-sanitized Markdown summary (strips username, hostname, "
+                    "IPs, MACs, and emails) ready to paste into a GitHub bug report."
+                )
+            )
+            summary_btn.connect("clicked", lambda _b: self._copy_safe_system_summary())
+            about_group.add(_make_button_box([repo_btn, releases_btn]))
+            about_group.add(_make_button_box([issues_btn, summary_btn]))
             page.add(about_group)
             return page
 
@@ -3679,6 +4003,26 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             if clipboard is not None:
                 clipboard.set(cmd)
             self._show_toast(_("Copied: {}").format(cmd))
+
+        def _copy_safe_system_summary(self) -> None:
+            def _done(summary_md: str) -> None:
+                clipboard = self.get_clipboard()
+                if clipboard is not None:
+                    clipboard.set(summary_md)
+                self._set_status(_("Copied privacy-sanitized system summary to clipboard."))
+                self._show_alert(
+                    _("Safe System Summary Copied"),
+                    _(
+                        "Copied to clipboard (username, hostname, IP/MAC, and emails stripped). "
+                        "Paste directly into a GitHub Issue:\n\n{}"
+                    ).format(summary_md.strip()),
+                )
+
+            self._start_worker(
+                lambda token, _emit: self.controller.build_safe_system_summary(token=token),
+                _done,
+                status_text=_("Building privacy-sanitized system summary..."),
+            )
 
         def _install_app_update(self) -> None:
             res = self._last_update_result

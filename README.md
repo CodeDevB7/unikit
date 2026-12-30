@@ -30,9 +30,11 @@ UniKit brings those everyday essentials together in one native GTK 4 + libadwait
 - **Unified App Manager, Package Sources & Web Browsers**
   - Browse, search, and filter **APT**, **Flatpak**, **Snap**, and **AppImage** apps in one place, with a clean default view (`Manual APT only` + optional **Show system packages & libraries** toggle) and auto-refreshing tabs/sub-tabs.
   - **Guarded Uninstall** across all 4 formats with preview, space estimate, optional purge/data-delete, Trash-first removal for AppImages, and early blocking of protected Ubuntu/GNOME/kernel/core OS packages.
+  - **1-Click Add AppImage to Application Menu:** copies any verified ELF `.AppImage` into `~/Applications/` (`chmod +x`), creates a local `.desktop` launcher (`~/.local/share/applications/`), and offers optional 1-click installation of `libfuse2t64` (never installs legacy `fuse` or breaks `fuse3`).
   - **Safe Deep-Clean** (Trash-first via `gio trash --` so folders can be restored from Files) covering curated profiles including Firefox, Google Chrome (`google-chrome-stable`), Brave, Chromium, VLC, GIMP, VS Code, OBS Studio, Lutris, and Discord.
+  - **Startup Apps Manager (`FreeDesktop Autostart`):** inspect and enable/disable user & non-essential system login apps strictly in `~/.config/autostart/` (100% synced with GNOME Startup Applications; Trash-first restore for system overrides; essential GNOME/PipeWire/Polkit daemons protected).
   - Simplified **Flatpak & Snap sandbox permissions** toggles.
-  - Official **Ubuntu Flatpak + Flathub + GNOME Software** 1-click setup (`flatpak`, `gnome-software`, `gnome-software-plugin-flatpak`), plus a **guided, reversible Snap removal & restore** workflow (`99-unikit-nosnap.pref`, preserving `~/snap` and warning if Ubuntu App Center `snap-store` is removed).
+  - Official **Ubuntu Flatpak + Flathub + GNOME Software** 1-click setup (`flatpak`, `gnome-software`, `gnome-software-plugin-flatpak`), **Office & Windows Document Fonts Compatibility Pack** (`fonts-crosextra-carlito` ≈ Calibri, `fonts-crosextra-caladea` ≈ Cambria, `fonts-liberation2` ≈ Arial/Times New Roman — zero EULA hangs, never alters GNOME UI fonts), plus a **guided, reversible Snap removal & restore** workflow (`99-unikit-nosnap.pref`, preserving `~/snap` and warning if Ubuntu App Center `snap-store` is removed).
   - Official **Web Browser Installer / Reinstaller** for **Firefox** (Mozilla APT), **Google Chrome**, and **Brave** (DEB822 repositories scoped to `Architectures: amd64`), plus **Chromium** via Flathub.
 - **3-Stage Safe Cleaner (`Scan -> Preview -> Execute`)**
   - APT orphan dependencies & package archive cache, disabled old Snap revisions, unused Flatpak runtimes (read-only metadata inspection), `systemd-journald` logs, incomplete/cancelled **Timeshift & Snapper** snapshots (5-layer safety guard; never touches valid restore points), thumbnails, and opt-in **Firefox / Chrome / Chromium / Brave** web caches across **APT, Snap, and Flatpak**.
@@ -43,9 +45,10 @@ UniKit brings those everyday essentials together in one native GTK 4 + libadwait
   - Preflight readiness checks for 32-bit multiarch (`i386`), Ubuntu `multiverse`, 64/32-bit Vulkan & OpenGL (`libvulkan1:i386`, `mesa-vulkan-drivers:i386`, `libgl1:i386`), matching 32-bit NVIDIA GL (`libnvidia-gl-<series>:i386`), `wine32:i386`, and `steam-devices` controller udev rules.
   - 1-click installation for **Steam** (Native APT `steam-installer` recommended, or Flatpak + `steam-devices`) and **Lutris** (Flatpak from Flathub or Native APT from `multiverse` + Wine 32-bit), plus optional **GameMode** & **MangoHud** — warning against Snap Steam and NTFS game libraries.
   - Auto-detected **Hybrid GPU / NVIDIA PRIME (Optimus)** controls for dual-GPU laptops: keep the Steam UI on Intel/AMD iGPU to save battery while launching games on NVIDIA (`switcherooctl launch %command%`), with automatic `.desktop` backup and 1-click reset.
-- **Laptop Power & Lenovo Battery Controls**
+- **Laptop Power, Lenovo Battery & ZRAM Memory Compression**
   - Performance profiles (`low-power`, `balanced`, `performance`) via ACPI `platform_profile` / `powerprofilesctl`.
   - Live read-only **Battery Telemetry** via `upower` (percentage, real charging state, real-time **Watt** draw, **Battery Health %**, and charge cycles) plus Lenovo Vantage-style mutually exclusive battery modes (**Normal / Conservation ~60% / Rapid Charge** on supported IdeaPad/Legion and ThinkPad thresholds) with optional boot persistence and dual-boot guidance.
+  - **1-Click ZRAM Memory Compression (Anti-Freeze)** via official `systemd-zram-generator` drop-in (`/etc/systemd/zram-generator.conf.d/99-unikit-zram.conf`, `zstd`, `min(ram/2, 8 GiB)`, priority 100) — prevents out-of-memory freezes like Windows Memory Compression without touching `/etc/fstab` or existing disk swap.
 - **Quick Integrations & Global Private DNS**
   - **Global Private DNS (DoT)** via `/etc/systemd/resolved.conf.d/99-unikit-dns.conf` (Cloudflare, Quad9, AdGuard, Google, or 1-click reset to Automatic/ISP) + DNS cache flush.
   - **Waydroid** official repo setup (`GAPPS` / `Vanilla`), **GPU hardware acceleration selector** (pin Intel/AMD iGPU on hybrid laptops, AMD/Intel/Nouveau dGPU, SwiftShader software fallback for NVIDIA-only PCs, or Automatic via `drm_device` + `waydroid upgrade -o`), SHA-256 verified **ARM64 + ARM32 APK translation** (`libhoudini` for Intel / `libndk` for AMD via non-destructive overlayfs, 1-click reversible), 1-click **Open Storage Folder** (Android `/sdcard` with safe POSIX ACL access preserving UID 1023), session controls, APK install & `waydroid0` UFW repair; **ZeroTier** network manager with friendly aliases; **Proton VPN** WireGuard `.conf` import into NetworkManager + stuck `pvpn-*` kill-switch cleanup; and **Virt-Manager (QEMU/KVM + libvirt)** 1-click Ubuntu VM setup (`qemu-system-x86`, `libvirt-daemon-system`, UEFI `ovmf`, TPM 2.0 `swtpm`, `default` NAT network, UFW `virbr0`, and `libvirt`/`kvm` user groups).
@@ -54,7 +57,7 @@ UniKit brings those everyday essentials together in one native GTK 4 + libadwait
   - Metadata-only JSON app/dotfile backup & dry-run restore, root filesystem (`ext4`/Btrfs) readiness detection, 1-click **Timeshift** (`ext4` RSYNC / Btrfs `@`) and **Snapper + Btrfs Assistant** installation, native snapshot-app launchers, and low-free-space (`< 30 GiB`) RSYNC warnings.
 - **Updates & About (LTS-Aligned GitHub Self-Updater)**
   - Dedicated **Updates & About** tab plus a live bottom-right version indicator (`v1.x.x` / `Update available`) that checks GitHub Releases politely (read-only, zero telemetry, cached 24h, silent offline, toggleable on startup) and automatically aligns with your host OS LTS from `/etc/os-release` (locking Ubuntu 26.04 LTS to `v1.x.x` and unlocking `v2.x.x` only after upgrading to 28.04 LTS).
-  - Includes **1-click Download & Install Update** via PolicyKit daemon (`SHA256SUMS.txt` + `dpkg-deb` verification, automatic cleanup of all temporary `.deb`/checksum files, and optional 1-click app restart) plus auto-generated release changelogs.
+  - Includes **1-click Download & Install Update** via PolicyKit daemon (`SHA256SUMS.txt` + `dpkg-deb` verification, automatic cleanup of all temporary `.deb`/checksum files, and optional 1-click app restart), auto-generated release changelogs, and **1-Click Copy Safe System Summary** (privacy-sanitized Markdown stripping username, hostname, IPs, MACs, and emails for GitHub bug reports).
 
 ---
 
@@ -125,13 +128,18 @@ unikit --help       # Full CLI help (alias: ukit)
 | Area | Common Commands | Description |
 | :--- | :--- | :--- |
 | **Doctor** | `unikit doctor` | Run read-only system health checks (dpkg/APT, locks, disk, GPU, VA-API, Wi-Fi, NVIDIA sleep, dual-boot clock) |
+| | `unikit doctor --summary [--json]` | Print a privacy-sanitized Markdown system summary ready to paste into bug reports |
 | | `unikit doctor --fix <action> [--dry-run]` | Run a whitelisted recovery action (`dpkg-configure`, `apt-fix-broken`, `flush-dns-cache`, `wifi-reset`, `audio-restart`, `bluetooth-restart`, `nvidia-sleep-enable`, `waydroid-ufw`, `protonvpn-killswitch-fix`) |
 | **Apps** | `unikit apps list [--source apt\|flatpak\|snap\|appimage] [--search QUERY] [--manual-only]` | List and filter installed applications with sizes |
+| | `unikit apps add-appimage <FILE.AppImage> [--name NAME] [--dry-run]` | Copy a verified ELF `.AppImage` into `~/Applications/` (`chmod +x`) and add an Application Menu entry |
+| | `unikit apps install-fuse2 [--dry-run]` | Install `libfuse2t64` for older AppImages (safe alongside `fuse3` & Ubuntu GNOME) |
+| | `unikit apps startup <list\|enable\|disable> [<desktop_id>] [--dry-run]` | List or safely enable/disable FreeDesktop startup apps in `~/.config/autostart/` (protected GNOME daemons locked) |
 | | `unikit apps uninstall <apt\|flatpak\|snap\|appimage> <app_id> [--purge] [--dry-run]` | Preview and safely uninstall an app (blocks essential Ubuntu/GNOME packages; Trash-first for AppImages) |
 | | `unikit apps deep-clean <app_id> [--dry-run]` | Move curated leftover app folders to Trash (`gio trash --`) |
 | | `unikit apps permissions <flatpak\|snap> <app_id> [--grant\|--revoke PERM]` | Inspect or toggle sandbox permissions |
-| **Package Sources** | `unikit apps sources status` | Check Flatpak/Flathub readiness and Snap preflight warnings |
+| **Package Sources** | `unikit apps sources status` | Check Flatpak/Flathub readiness, Office fonts, and Snap preflight warnings |
 | | `unikit apps sources setup-flatpak [--dry-run]` | Install `flatpak`, `gnome-software`, `gnome-software-plugin-flatpak`, and Flathub |
+| | `unikit apps sources install-office-fonts [--dry-run]` | Install open-source Office-compatible fonts (`fonts-crosextra-carlito`, `fonts-crosextra-caladea`, `fonts-liberation2`) |
 | | `unikit apps sources remove-snap [--dry-run] [--allow-no-browser]` | Safely remove Snap in dependency order + pin APT (`99-unikit-nosnap.pref`, preserves `~/snap`) |
 | | `unikit apps sources restore-snap [--dry-run]` | Reverse Snap removal and reinstall `snapd` |
 | **Web Browsers** | `unikit apps browsers status` | Show installed packaging format (APT / Snap / Flatpak) for Firefox, Chrome, Brave, Chromium |
@@ -152,6 +160,7 @@ unikit --help       # Full CLI help (alias: ukit)
 | **Power** | `unikit power status` | Inspect thermal profile and Lenovo battery charging state |
 | | `unikit power profile <low-power\|balanced\|performance> [--dry-run]` | Set system performance profile |
 | | `unikit power charging <normal\|conservation\|rapid> [--no-persist] [--dry-run]` | Set Lenovo battery charging mode (with optional boot persistence) |
+| | `unikit power zram <status\|enable\|disable> [--dry-run]` | Inspect, enable, or disable ZRAM memory compression (`systemd-zram-generator`, `zstd`) |
 | **DNS** | `unikit dns status` | Inspect Global Private DNS (DoT) drop-in and active VPN links |
 | | `unikit dns set <automatic\|cloudflare\|quad9\|adguard\|google> [--dry-run]` | Apply or reset Global Private DNS via `systemd-resolved` |
 | | `unikit dns flush [--dry-run]` | Flush `systemd-resolved` DNS cache |
@@ -174,7 +183,7 @@ unikit --help       # Full CLI help (alias: ukit)
 - **Background Upgrade Resilience:** Daemon APT transactions use `-o DPkg::Lock::Timeout=120`, `NEEDRESTART_SUSPEND=1`, and `/etc/needrestart/conf.d/99-unikit.conf` so concurrent `unattended-upgrades` or `needrestart` hooks never interrupt active operations.
 - **Trash-first & Reversible:** User-space cleanup always moves files to Trash (`gio trash --`), browser/desktop overrides create automatic backups before modifying `~/.local/share/applications/` or `user.js`, DNS uses a single drop-in (`/etc/systemd/resolved.conf.d/99-unikit-dns.conf`), and Snap removal is reversible via `99-unikit-nosnap.pref` while preserving `~/snap`.
 - **Native Ubuntu GNOME UI:** The GTK 4 + libadwaita GUI uses standard Adwaita widgets with zero hardcoded stylesheets so Ubuntu Yaru Light/Dark themes, accent colors, and GNOME Wayland integration work natively, with automatic live status refresh whenever you switch sidebar pages or sub-tabs.
-- **Verified in CI:** Backed by **158 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 10-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
+- **Verified in CI:** Backed by **162 automated unit tests** (`pytest` + `ruff`), Ubuntu 24.04 `.deb` build & install validation, a real headless **GTK 4 + libadwaita 10-page smoke test** under `xvfb-run`, and a reusable 13-step Ubuntu KVM E2E runner ([scripts/vm_self_test.py](scripts/vm_self_test.py)).
 
 ## Project Documentation
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, English-only app standard, and security guardrails.

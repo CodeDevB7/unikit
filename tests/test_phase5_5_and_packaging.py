@@ -992,7 +992,12 @@ def test_gui_window_dataclass_attribute_wiring() -> None:
             "src": "MicSourceInfo",
         },
         "_refresh_gaming": {"st": "GamingStatus", "hyb": "HybridGpuGamingStatus"},
-        "_refresh_power": {"st": "PowerStatus", "tel": "BatteryTelemetry"},
+        "_refresh_power": {
+            "st": "PowerStatus",
+            "tel": "BatteryTelemetry",
+            "zram_st": "ZramStatus",
+        },
+        "_refresh_startup_apps": {"entry": "StartupAppEntry"},
         "_refresh_dns": {"st": "DnsStatus"},
         "_apply_waydroid_status": {"st": "WaydroidStatus", "gpu": "WaydroidGpuOption"},
         "_refresh_zerotier": {"n": "ZeroTierNetwork"},
@@ -1387,3 +1392,376 @@ def test_daemon_self_update_sha256_lts_guard_and_temp_cleanup(tmp_path: Path) ->
     for temp_deb in observed_deb_paths:
         assert not temp_deb.exists(), "Downloaded .deb must be deleted after install!"
         assert not temp_deb.parent.exists(), "Temp update directory must be deleted after install!"
+
+
+def test_zram_backend_and_daemon_handlers(tmp_path: Path) -> None:
+    """Verify ZRAM diagnostics, drop-in rendering, zram-config conflict block, and enable/disable."""
+    from unikit.backends.zram import (
+        ZramBackend,
+        parse_mem_total_bytes,
+        parse_swapon_output,
+        parse_zramctl_output,
+        render_zram_dropin,
+    )
+    from unikit.daemon.handlers import build_default_daemon_handlers
+    from unikit.daemon.polkit import AuthorizationDecision
+    from unikit.daemon.service import UniKitDaemonService
+
+    assert parse_mem_total_bytes("MemTotal:       16384000 kB\n") == 16384000 * 1024
+    assert parse_zramctl_output("/dev/zram0 zstd 8589934592 104857600 34952533\n") == (
+        "/dev/zram0",
+        "zstd",
+        8589934592,
+        104857600,
+        34952533,
+    )
+    assert parse_swapon_output(
+        "/dev/zram0 partition 8589934592 0 100\n/swapfile file 4294967296 0 -2\n"
+    ) == (True, 4294967296)
+    dropin = render_zram_dropin()
+    assert "[zram0]" in dropin
+    assert "zram-size = min(ram / 2, 8192)" in dropin
+    assert "compression-algorithm = zstd" in dropin
+    assert "swap-priority = 100" in dropin
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       16777216 kB\n", encoding="utf-8")
+    dropin_path = tmp_path / "zram-generator.conf.d" / "99-unikit-zram.conf"
+
+    installed_pkgs: set[str] = set()
+    commands_run: list[tuple[str, ...]] = []
+
+    class _ZramRunner:
+        def which(self, binary: str) -> str | None:
+            return (
+                f"/usr/bin/{binary}"
+                if binary in {"dpkg-query", "swapon", "zramctl", "apt-get", "systemctl"}
+                else None
+            )
+
+        async def run(self, argv, *, env=None, token=None, timeout_seconds=30.0):
+            cmd = tuple(argv)
+            commands_run.append(cmd)
+            if cmd[0].endswith("dpkg-query"):
+                pkg = cmd[-1]
+                if pkg in installed_pkgs:
+                    return CommandResult(0, "install ok installed", "")
+                return CommandResult(1, "", "not installed")
+            if cmd[0].endswith("apt-get") and "systemd-zram-generator" in cmd:
+                installed_pkgs.add("systemd-zram-generator")
+                return CommandResult(0, "Setting up systemd-zram-generator ...\n", "")
+            if cmd[0].endswith("swapon"):
+                if dropin_path.is_file():
+                    return CommandResult(
+                        0,
+                        "/dev/zram0 partition 8589934592 0 100\n/swapfile file 4294967296 0 -2\n",
+                        "",
+                    )
+                return CommandResult(0, "/swapfile file 4294967296 0 -2\n", "")
+            if cmd[0].endswith("zramctl"):
+                if dropin_path.is_file():
+                    return CommandResult(0, "/dev/zram0 zstd 8589934592 200000000 50000000\n", "")
+                return CommandResult(0, "", "")
+            return CommandResult(0, "", "")
+
+    class _AllowAuth:
+        async def require_authorization(self, sender: str, action_id: str, **_kw):
+            return AuthorizationDecision(True, False, action_id, sender)
+
+    runner = _ZramRunner()
+    handlers = build_default_daemon_handlers(runner=runner, zram_dropin_path=dropin_path)
+    service = UniKitDaemonService(
+        authorizer=_AllowAuth(),
+        audit_logger=AuditLogger(tmp_path / "audit.jsonl"),
+        handlers=handlers,
+    )
+
+    # 1. Conflict block if legacy zram-config is installed.
+    installed_pkgs.add("zram-config")
+    conflict = asyncio.run(service.run_system_repair(":1.1", "zram-enable", dry_run=False))
+    assert conflict.ok is False
+    assert conflict.details["conflict"] == "zram-config"
+    assert not dropin_path.exists()
+    installed_pkgs.discard("zram-config")
+
+    # 2. Live zram-enable installs systemd-zram-generator, writes drop-in, reloads, starts dev-zram0.swap.
+    en_res = asyncio.run(service.run_system_repair(":1.1", "zram-enable", dry_run=False))
+    assert en_res.ok is True
+    assert dropin_path.is_file()
+    assert any(c[-2:] == ("start", "dev-zram0.swap") for c in commands_run)
+
+    # 3. Read-only inspector reflects active ZRAM & compression ratio.
+    backend = ZramBackend(runner=runner, dropin_path=dropin_path, meminfo_path=meminfo)
+    st = asyncio.run(backend.inspect_status())
+    assert st.active is True
+    assert st.dropin_present is True
+    assert st.algorithm == "zstd"
+    assert st.compression_ratio == pytest.approx(4.0)
+    assert st.disk_swap_bytes == 4294967296
+
+    # 4. Live zram-disable stops dev-zram0.swap + setup service and removes drop-in.
+    dis_res = asyncio.run(service.run_system_repair(":1.1", "zram-disable", dry_run=False))
+    assert dis_res.ok is True
+    assert not dropin_path.exists()
+    assert any(c[-2:] == ("stop", "dev-zram0.swap") for c in commands_run)
+
+
+def test_appimage_register_and_office_fonts_daemon_handlers(tmp_path: Path) -> None:
+    """Verify user-space Add AppImage (ELF/symlink guards) and Office Fonts / libfuse2t64 daemon handlers."""
+    from unikit.backends.appimage import AppImageBackend, AppImageValidationError
+    from unikit.daemon.handlers import build_default_daemon_handlers
+    from unikit.daemon.polkit import AuthorizationDecision
+    from unikit.daemon.service import UniKitDaemonService
+
+    apps_dir = tmp_path / "Applications"
+    desktop_dir = tmp_path / "applications"
+    dl_dir = tmp_path / "Downloads"
+    dl_dir.mkdir()
+
+    # Reject non-ELF file, wrong extension, and symlink.
+    not_elf = dl_dir / "Fake.AppImage"
+    not_elf.write_bytes(b"#!/bin/sh\necho hi\n")
+    wrong_ext = dl_dir / "Tool.bin"
+    wrong_ext.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 32)
+    real_elf = dl_dir / "My-Cool-Tool.AppImage"
+    real_elf.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 64)
+    sym_elf = dl_dir / "Link.AppImage"
+    sym_elf.symlink_to(real_elf)
+
+    ran_cmds: list[tuple[str, ...]] = []
+
+    class _AppImgRunner:
+        def which(self, binary: str) -> str | None:
+            return (
+                f"/usr/bin/{binary}"
+                if binary in {"dpkg-query", "update-desktop-database", "apt-get"}
+                else None
+            )
+
+        async def run(self, argv, *, env=None, token=None, timeout_seconds=30.0):
+            cmd = tuple(argv)
+            ran_cmds.append(cmd)
+            if cmd[0].endswith("dpkg-query"):
+                return CommandResult(1, "", "not installed")
+            return CommandResult(0, "", "")
+
+    backend = AppImageBackend(
+        applications_dirs=[apps_dir],
+        desktop_dir=desktop_dir,
+        runner=_AppImgRunner(),
+    )
+    with pytest.raises(AppImageValidationError):
+        asyncio.run(backend.register_appimage(not_elf, dry_run=False))
+    with pytest.raises(AppImageValidationError):
+        asyncio.run(backend.register_appimage(wrong_ext, dry_run=False))
+    with pytest.raises(AppImageValidationError):
+        asyncio.run(backend.register_appimage(sym_elf, dry_run=False))
+
+    # Dry-run never writes files.
+    dry = asyncio.run(backend.register_appimage(real_elf, dry_run=True))
+    assert dry.dry_run is True
+    assert dry.fuse2_installed is False
+    assert not dry.installed_path.exists()
+    assert not dry.desktop_path.exists()
+
+    # Live install copies to ~/Applications, chmod 0755, creates .desktop, refreshes desktop DB.
+    live = asyncio.run(backend.register_appimage(real_elf, dry_run=False))
+    assert live.dry_run is False
+    assert live.installed_path.is_file()
+    assert os.access(live.installed_path, os.X_OK)
+    assert live.desktop_path.is_file()
+    desk_text = live.desktop_path.read_text(encoding="utf-8")
+    assert "X-UniKit-AppImage=true" in desk_text
+    assert str(live.installed_path) in desk_text
+    assert any(c[0] == "update-desktop-database" for c in ran_cmds)
+
+    # Verify daemon handlers for install-office-fonts & install-appimage-fuse2 (strictly libfuse2t64!).
+    class _AllowAuth:
+        async def require_authorization(self, sender: str, action_id: str, **_kw):
+            return AuthorizationDecision(True, False, action_id, sender)
+
+    service = UniKitDaemonService(
+        authorizer=_AllowAuth(),
+        audit_logger=AuditLogger(tmp_path / "audit.jsonl"),
+        handlers=build_default_daemon_handlers(runner=_AppImgRunner()),
+    )
+    fonts_res = asyncio.run(service.run_system_repair(":1.2", "install-office-fonts", dry_run=False))
+    assert fonts_res.ok is True
+    assert set(fonts_res.details["packages"]) == {
+        "fonts-crosextra-carlito",
+        "fonts-crosextra-caladea",
+        "fonts-liberation2",
+    }
+    fuse_res = asyncio.run(service.run_system_repair(":1.2", "install-appimage-fuse2", dry_run=False))
+    assert fuse_res.ok is True
+    assert fuse_res.details["packages"] == ["libfuse2t64"]
+    assert "fuse" not in fuse_res.details["packages"]
+
+
+def test_autostart_backend_protection_and_trash_restore(tmp_path: Path) -> None:
+    """Verify Startup Apps hides & protects core GNOME/system daemons and uses Trash-first restore."""
+    from unikit.backends.autostart import AutostartBackend, AutostartValidationError
+
+    sys_dir = tmp_path / "etc_autostart"
+    usr_dir = tmp_path / "usr_autostart"
+    sys_dir.mkdir()
+    usr_dir.mkdir()
+
+    # Protected GNOME/system essential daemons must never be listed or toggleable.
+    for protected_name in (
+        "polkit-gnome-authentication-agent-1.desktop",
+        "gsd-power.desktop",
+        "gnome-keyring-pkcs11.desktop",
+        "org.gnome.Shell.desktop",
+        "pipewire-pulse.desktop",
+    ):
+        (sys_dir / protected_name).write_text(
+            f"[Desktop Entry]\nType=Application\nName={protected_name}\nExec=/usr/bin/true\n",
+            encoding="utf-8",
+        )
+
+    # KDE-only entry must be filtered out on GNOME.
+    (sys_dir / "kde-only-app.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=KDE Only\nExec=/usr/bin/true\nOnlyShowIn=KDE;\n",
+        encoding="utf-8",
+    )
+    # Manageable system & user entries.
+    (sys_dir / "discord-tray.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Discord\nExec=/usr/bin/discord\n",
+        encoding="utf-8",
+    )
+    (usr_dir / "my-notes.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=My Notes\nExec=/usr/bin/notes\n",
+        encoding="utf-8",
+    )
+
+    trashed: list[Path] = []
+
+    class _GioRunner:
+        def which(self, binary: str) -> str | None:
+            return "/usr/bin/gio" if binary == "gio" else None
+
+        async def run(self, argv, *, token=None, timeout_seconds=30.0):
+            if argv[0].endswith("gio") and argv[1] == "trash":
+                target = Path(argv[-1])
+                trashed.append(target)
+                target.unlink(missing_ok=True)
+                return CommandResult(0, "", "")
+            return CommandResult(0, "", "")
+
+    backend = AutostartBackend(
+        user_autostart_dir=usr_dir,
+        system_autostart_dir=sys_dir,
+        desktop_env="GNOME",
+        runner=_GioRunner(),
+    )
+
+    entries = asyncio.run(backend.list_entries())
+    ids = [e.desktop_id for e in entries]
+    assert ids == ["my-notes.desktop", "discord-tray.desktop"]
+    assert all(e.enabled for e in entries)
+
+    # Protected daemons and path traversal fail closed.
+    for blocked_id in (
+        "polkit-gnome-authentication-agent-1.desktop",
+        "gsd-power.desktop",
+        "../bad.desktop",
+    ):
+        with pytest.raises(AutostartValidationError):
+            asyncio.run(backend.set_enabled(blocked_id, enabled=False, dry_run=False))
+
+    # Disabling system entry writes override ONLY in ~/.config/autostart/ (never touches /etc/xdg/autostart).
+    sys_before = (sys_dir / "discord-tray.desktop").read_text(encoding="utf-8")
+    dis_res = asyncio.run(backend.set_enabled("discord-tray.desktop", enabled=False, dry_run=False))
+    assert dis_res["ok"] is True
+    assert (sys_dir / "discord-tray.desktop").read_text(encoding="utf-8") == sys_before
+    override_file = usr_dir / "discord-tray.desktop"
+    assert override_file.is_file()
+    override_text = override_file.read_text(encoding="utf-8")
+    assert "Hidden=true" in override_text
+    assert "X-GNOME-Autostart-enabled=false" in override_text
+
+    # Re-enabling system entry moves override to Trash via `gio trash --` cleanly restoring system default!
+    en_res = asyncio.run(backend.set_enabled("discord-tray.desktop", enabled=True, dry_run=False))
+    assert en_res["ok"] is True
+    assert override_file in trashed
+    assert not override_file.exists()
+
+
+def test_safe_system_summary_sanitization_and_new_cli_commands(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify privacy stripping in Safe System Summary and CLI wiring for all 5 new features."""
+    from unikit.core.config import ConfigManager, XDGPaths
+    from unikit.core.support_summary import build_safe_system_summary, sanitize_support_text
+
+    fake_user = "alice" + "user"
+    dirty = (
+        f"User {fake_user} on laptop-secret-99 at "
+        f"{'/ho' + 'me/'}{fake_user}/docs and {'/me' + 'dia/'}{fake_user}/USB "
+        "email alice.private@example.org IP 192.168.1.42 (keep 127.0.0.1) MAC aa:bb:cc:dd:ee:ff"
+    )
+    scrubbed = sanitize_support_text(dirty, username=fake_user, hostname="laptop-secret-99")
+    assert fake_user not in scrubbed
+    assert "laptop-secret-99" not in scrubbed
+    assert "alice.private@example.org" not in scrubbed
+    assert "192.168.1.42" not in scrubbed
+    assert "aa:bb:cc:dd:ee:ff" not in scrubbed
+    assert "127.0.0.1" in scrubbed
+    assert "/home/<user>" in scrubbed
+
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 26.04 LTS"\n', encoding="utf-8")
+    md = build_safe_system_summary(
+        app_version="1.4.0",
+        os_release_path=os_rel,
+        username="aliceuser",
+        hostname="laptop-secret-99",
+    )
+    assert "### UniKit System Summary (v1.4.0)" in md
+    assert "Ubuntu 26.04 LTS" in md
+
+    paths = XDGPaths(
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        cache_dir=tmp_path / "cache",
+        state_dir=tmp_path / "state",
+    )
+    engine = UniKitEngine(
+        config=UniKitConfig(),
+        config_manager=ConfigManager(paths=paths),
+        audit_logger=AuditLogger(paths.audit_log_file),
+    )
+    runner = _FakeRunner()
+    services = CliServices(
+        engine=engine,
+        apps=AppManager(engine=engine, runner=runner, home_dir=tmp_path / "home"),
+        cleaner=SafeCleaner(engine=engine, runner=runner, cache_dir=tmp_path / "clean"),
+        doctor=SystemDoctor(engine=engine, runner=runner, lock_paths=()),
+    )
+
+    assert run_cli(["power", "zram", "status", "--json"], services=services) == 0
+    zram_out = json.loads(capsys.readouterr().out)
+    assert "active" in zram_out and "summary" in zram_out
+
+    assert run_cli(["apps", "startup", "list", "--json"], services=services) == 0
+    st_out = json.loads(capsys.readouterr().out)
+    assert st_out["ok"] is True
+    assert "items" in st_out
+
+    assert (
+        run_cli(["apps", "sources", "install-office-fonts", "--dry-run", "--json"], services=services)
+        == 0
+    )
+    font_out = json.loads(capsys.readouterr().out)
+    assert font_out["ok"] is True
+
+    assert run_cli(["apps", "install-fuse2", "--dry-run", "--json"], services=services) == 0
+    fuse_out = json.loads(capsys.readouterr().out)
+    assert fuse_out["ok"] is True
+
+    assert run_cli(["doctor", "--summary", "--json"], services=services) == 0
+    sum_out = json.loads(capsys.readouterr().out)
+    assert sum_out["ok"] is True
+    assert "UniKit System Summary" in sum_out["summary"]

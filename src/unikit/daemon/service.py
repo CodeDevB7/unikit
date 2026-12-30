@@ -127,6 +127,10 @@ REPAIR_ACTION_POLKIT_MAP: dict[str, str] = {
     "setup-virt-manager": ACTION_PACKAGES,
     "virt-manager-fix-network": ACTION_NETWORK,
     "virt-manager-fix-groups": ACTION_REPAIR,
+    "zram-enable": ACTION_PACKAGES,
+    "zram-disable": ACTION_PACKAGES,
+    "install-office-fonts": ACTION_PACKAGES,
+    "install-appimage-fuse2": ACTION_PACKAGES,
 }
 ALLOWED_REPAIR_ACTIONS: frozenset[str] = frozenset(REPAIR_ACTION_POLKIT_MAP)
 

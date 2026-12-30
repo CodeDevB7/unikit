@@ -12,17 +12,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from unikit.backends._exec import AsyncSubprocessRunner, CommandRunner, sanitize_preview
-from unikit.backends.appimage import AppImageBackend
+from unikit.backends.appimage import AppImageBackend, AppImageInstallResult
 from unikit.backends.apt import (
     AptBackend,
     AptBackendError,
     AptUnavailableError,
     AptValidationError,
 )
+from unikit.backends.autostart import AutostartBackend, StartupAppEntry
 from unikit.backends.base import InstalledApp
 from unikit.backends.flatpak import FlatpakBackend, FlatpakUnavailableError
 from unikit.backends.snap import SnapBackend, SnapUnavailableError
-from unikit.core.dbus_client import DaemonResponse
+from unikit.core.dbus_client import DaemonResponse, PrivilegedDaemonClient
 from unikit.core.engine import UniKitEngine
 from unikit.core.events import CancellationToken, ProgressEvent
 from unikit.daemon.handlers import PROTECTED_SYSTEM_PACKAGES
@@ -287,6 +288,8 @@ class AppManager:
         flatpak: FlatpakBackend | None = None,
         snap: SnapBackend | None = None,
         appimage: AppImageBackend | None = None,
+        autostart: AutostartBackend | None = None,
+        daemon_client: PrivilegedDaemonClient | None = None,
         runner: CommandRunner | None = None,
         home_dir: Path | None = None,
         leftovers_path: Path | None = None,
@@ -298,6 +301,8 @@ class AppManager:
         self._flatpak = flatpak or FlatpakBackend(runner=self._runner)
         self._snap = snap or SnapBackend(runner=self._runner)
         self._appimage = appimage or AppImageBackend(runner=self._runner)
+        self._autostart = autostart or AutostartBackend(runner=self._runner, desktop_env="GNOME")
+        self._daemon_client = daemon_client
         self._home_dir = home_dir or Path.home()
         self._leftovers_path = leftovers_path
         self._gio_binary = gio_binary
@@ -837,6 +842,164 @@ class AppManager:
         return self.engine.run_job(
             action="apps.uninstall",
             target=f"{source}:{app_id}",
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+    async def is_appimage_fuse2_installed(
+        self, *, token: CancellationToken | None = None
+    ) -> bool:
+        """Return True if libfuse2t64/libfuse2 runtime is installed for AppImages."""
+        return await self._appimage.is_fuse2_installed(token=token)
+
+    def register_appimage_job(
+        self,
+        source_path: Path,
+        *,
+        display_name: str | None = None,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Copy an .AppImage into ~/Applications and create an Application Menu .desktop entry."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            res: AppImageInstallResult = await self._appimage.register_appimage(
+                source_path,
+                display_name=display_name,
+                dry_run=effective_dry_run,
+                token=cancel_token,
+            )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=res.message,
+                percent=95.0,
+                payload={
+                    "ok": True,
+                    "dry_run": res.dry_run,
+                    "app_id": res.app_id,
+                    "name": res.name,
+                    "installed_path": str(res.installed_path),
+                    "desktop_path": str(res.desktop_path),
+                    "fuse2_installed": res.fuse2_installed,
+                    "message": res.message,
+                },
+            )
+
+        return self.engine.run_job(
+            action="apps.register_appimage",
+            target=source_path.name,
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+    def install_appimage_fuse2_job(
+        self,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Install libfuse2t64 via PolicyKit daemon (safe alongside fuse3 & GNOME)."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            if effective_dry_run:
+                msg = (
+                    "Dry run: would install libfuse2t64 (AppImage FUSE2 runtime library; "
+                    "zero conflict with fuse3 or Ubuntu GNOME)."
+                )
+                yield ProgressEvent(
+                    job_id=job_id,
+                    message=msg,
+                    percent=95.0,
+                    payload={"ok": True, "dry_run": True, "action": "install-appimage-fuse2"},
+                )
+                return
+
+            yield ProgressEvent(
+                job_id=job_id,
+                message="Installing libfuse2t64 via PolicyKit daemon...",
+                percent=None,
+            )
+            if self._daemon_client is not None:
+                response = await self._daemon_client.run_system_repair(
+                    "install-appimage-fuse2", dry_run=False, token=cancel_token
+                )
+            else:
+                async with PrivilegedDaemonClient() as client:
+                    response = await client.run_system_repair(
+                        "install-appimage-fuse2", dry_run=False, token=cancel_token
+                    )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=response.message,
+                percent=95.0,
+                payload={
+                    "ok": response.ok,
+                    "dry_run": False,
+                    "action": "install-appimage-fuse2",
+                    "message": response.message,
+                },
+            )
+
+        return self.engine.run_job(
+            action="apps.install_fuse2",
+            target="libfuse2t64",
+            worker=worker,
+            dry_run=effective_dry_run,
+            token=token,
+        )
+
+    async def list_startup_apps(
+        self,
+        *,
+        include_protected: bool = False,
+        token: CancellationToken | None = None,
+    ) -> list[StartupAppEntry]:
+        """List non-essential user & system FreeDesktop autostart entries."""
+        return await self._autostart.list_entries(
+            include_protected=include_protected, token=token
+        )
+
+    def set_startup_app_enabled_job(
+        self,
+        desktop_id: str,
+        enabled: bool,
+        *,
+        dry_run: bool | None = None,
+        token: CancellationToken | None = None,
+    ) -> AsyncIterator[ProgressEvent]:
+        """Enable or disable a startup application in ~/.config/autostart/ (zero root)."""
+        effective_dry_run = self.engine.config.default_dry_run if dry_run is None else dry_run
+
+        async def worker(
+            job_id: str,
+            cancel_token: CancellationToken,
+        ) -> AsyncIterator[ProgressEvent]:
+            res = await self._autostart.set_enabled(
+                desktop_id,
+                enabled=enabled,
+                dry_run=effective_dry_run,
+                token=cancel_token,
+            )
+            yield ProgressEvent(
+                job_id=job_id,
+                message=res["message"],
+                percent=95.0,
+                payload=res,
+            )
+
+        return self.engine.run_job(
+            action="apps.startup_enable" if enabled else "apps.startup_disable",
+            target=desktop_id,
             worker=worker,
             dry_run=effective_dry_run,
             token=token,

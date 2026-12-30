@@ -17,6 +17,7 @@ from unikit.backends.network_dns import ALLOWED_DNS_PRESET_IDS
 from unikit.core.config import load_config
 from unikit.core.engine import UniKitEngine
 from unikit.core.events import ProgressEvent
+from unikit.core.support_summary import build_safe_system_summary
 from unikit.core.updater import UpdateChecker
 from unikit.modules.apps import (
     AppFilter,
@@ -276,6 +277,51 @@ def build_parser() -> argparse.ArgumentParser:
     src_restore_snap.add_argument("--dry-run", action="store_true", help="Preview without modifying")
     src_restore_snap.add_argument("--json", action="store_true", help="Output structured JSON")
 
+    src_fonts = sources_sub.add_parser(
+        "install-office-fonts",
+        help="Install open-source Office-compatible fonts (Carlito/Calibri, Caladea/Cambria, Liberation2)",
+    )
+    src_fonts.add_argument("--dry-run", action="store_true", help="Preview without installing")
+    src_fonts.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    apps_add_ai = apps_sub.add_parser(
+        "add-appimage",
+        help="Copy a local .AppImage into ~/Applications (chmod +x) and add an Application Menu shortcut",
+    )
+    apps_add_ai.add_argument("appimage_path", type=Path, help="Path to the .AppImage file")
+    apps_add_ai.add_argument(
+        "--name", default=None, help="Optional display name for Application Menu"
+    )
+    apps_add_ai.add_argument("--dry-run", action="store_true", help="Preview without copying")
+    apps_add_ai.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    apps_fuse2 = apps_sub.add_parser(
+        "install-fuse2",
+        help="Install libfuse2t64 for AppImage compatibility (safe alongside fuse3 & Ubuntu GNOME)",
+    )
+    apps_fuse2.add_argument("--dry-run", action="store_true", help="Preview without installing")
+    apps_fuse2.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    apps_startup = apps_sub.add_parser(
+        "startup",
+        help="List or safely toggle non-essential FreeDesktop startup applications (user-space)",
+    )
+    apps_startup.add_argument(
+        "action",
+        nargs="?",
+        choices=("list", "enable", "disable"),
+        default="list",
+        help="Action to run (default: list)",
+    )
+    apps_startup.add_argument(
+        "desktop_id",
+        nargs="?",
+        default=None,
+        help="Startup entry filename (e.g. discord.desktop) for enable/disable",
+    )
+    apps_startup.add_argument("--dry-run", action="store_true", help="Preview without modifying")
+    apps_startup.add_argument("--json", action="store_true", help="Output structured JSON")
+
     apps_browsers = apps_sub.add_parser(
         "browsers",
         help="Inspect or install/reinstall Firefox, Google Chrome, Brave, and Chromium",
@@ -353,6 +399,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Validate the selected Quick Fix without modifying the system",
+    )
+    doctor_parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print a privacy-sanitized Markdown system summary ready for bug reports",
     )
     doctor_parser.add_argument("--json", action="store_true", help="Output structured JSON")
 
@@ -511,6 +562,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     power_charging.add_argument("--dry-run", action="store_true", help="Validate mode only")
     power_charging.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    power_zram = power_sub.add_parser(
+        "zram",
+        help="Inspect, enable, or disable ZRAM memory compression (systemd-zram-generator)",
+    )
+    power_zram.add_argument(
+        "action",
+        nargs="?",
+        choices=("status", "enable", "disable"),
+        default="status",
+        help="Action to run (default: status)",
+    )
+    power_zram.add_argument("--dry-run", action="store_true", help="Preview without modifying")
+    power_zram.add_argument("--json", action="store_true", help="Output structured JSON")
 
     # --- backup ---
     backup_parser = subparsers.add_parser(
@@ -905,6 +970,22 @@ def _handle_apps(args: argparse.Namespace, services: CliServices) -> int:
             print(events[-2].message if len(events) >= 2 else events[-1].message)
             return 0
 
+        if args.sources_command == "install-office-fonts":
+            events = asyncio.run(
+                _collect_job_events(
+                    services.sources.install_office_fonts_job(
+                        dry_run=True if args.dry_run else None,
+                    )
+                )
+            )
+            payload = _last_payload(events)
+            ok = bool(payload.get("ok", True))
+            if as_json:
+                _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+                return 0 if ok else 1
+            print(events[-2].message if len(events) >= 2 else events[-1].message)
+            return 0 if ok else 1
+
         status = asyncio.run(services.sources.inspect_status())
         if as_json:
             _print_json(
@@ -912,6 +993,8 @@ def _handle_apps(args: argparse.Namespace, services: CliServices) -> int:
                     "ok": True,
                     "flatpak": asdict(status.flatpak),
                     "snap": asdict(status.snap),
+                    "office_fonts_installed": status.office_fonts_installed,
+                    "missing_office_fonts": list(status.missing_office_fonts),
                 }
             )
             return 0
@@ -927,7 +1010,97 @@ def _handle_apps(args: argparse.Namespace, services: CliServices) -> int:
             print(f"  installed snaps: {', '.join(status.snap.installed_snaps)}")
         for warn in status.snap.warnings:
             print(f"  ! {warn}")
+        fonts_msg = (
+            "installed (Carlito/Caladea/Liberation2)"
+            if status.office_fonts_installed
+            else f"missing: {', '.join(status.missing_office_fonts)}"
+        )
+        print(f"Office-compatible fonts: {fonts_msg}")
         return 0
+
+    if args.apps_command == "add-appimage":
+        events = asyncio.run(
+            _collect_job_events(
+                services.apps.register_appimage_job(
+                    args.appimage_path,
+                    display_name=args.name,
+                    dry_run=True if args.dry_run else None,
+                )
+            )
+        )
+        payload = _last_payload(events)
+        if as_json:
+            _print_json({"ok": True, "status": events[-1].status.value, **payload})
+            return 0
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0
+
+    if args.apps_command == "install-fuse2":
+        events = asyncio.run(
+            _collect_job_events(
+                services.apps.install_appimage_fuse2_job(
+                    dry_run=True if args.dry_run else None,
+                )
+            )
+        )
+        payload = _last_payload(events)
+        ok = bool(payload.get("ok", True))
+        if as_json:
+            _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+            return 0 if ok else 1
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0 if ok else 1
+
+    if args.apps_command == "startup":
+        if args.action == "list":
+            entries = asyncio.run(services.apps.list_startup_apps())
+            if as_json:
+                _print_json(
+                    {
+                        "ok": True,
+                        "count": len(entries),
+                        "items": [
+                            {
+                                **asdict(e),
+                                "source_path": str(e.source_path),
+                                "user_override_path": (
+                                    str(e.user_override_path) if e.user_override_path else None
+                                ),
+                            }
+                            for e in entries
+                        ],
+                    }
+                )
+                return 0
+            if not entries:
+                print("No user-manageable startup applications detected.")
+                return 0
+            for entry in entries:
+                state = "ENABLED " if entry.enabled else "DISABLED"
+                print(f"[{state}] {entry.name} ({entry.desktop_id}) [{entry.scope}]")
+            return 0
+
+        if not args.desktop_id:
+            return _print_error(
+                "Specify a startup desktop ID (e.g. 'unikit apps startup disable discord.desktop').",
+                as_json=as_json,
+            )
+        events = asyncio.run(
+            _collect_job_events(
+                services.apps.set_startup_app_enabled_job(
+                    args.desktop_id,
+                    enabled=(args.action == "enable"),
+                    dry_run=True if args.dry_run else None,
+                )
+            )
+        )
+        payload = _last_payload(events)
+        ok = bool(payload.get("ok", True))
+        if as_json:
+            _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+            return 0 if ok else 1
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0 if ok else 1
 
     if args.apps_command == "browsers":
         assert services.sources is not None
@@ -1042,6 +1215,23 @@ def _handle_clean(args: argparse.Namespace, services: CliServices) -> int:
 
 def _handle_doctor(args: argparse.Namespace, services: CliServices) -> int:
     as_json = bool(getattr(args, "json", False))
+    if getattr(args, "summary", False):
+        report = asyncio.run(services.doctor.run_checks())
+        gpu_overview = asyncio.run(services.gpu.get_overview()) if services.gpu else None
+        zram_st = asyncio.run(services.power.get_zram_status()) if services.power else None
+        ver = services.updater.current_version if services.updater else __version__
+        summary_md = build_safe_system_summary(
+            app_version=ver,
+            gpu_overview=gpu_overview,
+            zram_status=zram_st,
+            doctor_report=report,
+        )
+        if as_json:
+            _print_json({"ok": True, "summary": summary_md})
+            return 0
+        print(summary_md, end="")
+        return 0
+
     if args.fix:
         events = asyncio.run(
             _collect_job_events(
@@ -1379,6 +1569,37 @@ def _handle_gaming(args: argparse.Namespace, services: CliServices) -> int:
 def _handle_power(args: argparse.Namespace, services: CliServices) -> int:
     as_json = bool(getattr(args, "json", False))
     assert services.power is not None
+
+    if args.power_command == "zram":
+        if args.action == "status":
+            zram_st = asyncio.run(services.power.get_zram_status())
+            if as_json:
+                _print_json(
+                    {
+                        "ok": True,
+                        **asdict(zram_st),
+                        "compression_ratio": zram_st.compression_ratio,
+                    }
+                )
+                return 0
+            print(f"ZRAM Memory Compression: {zram_st.summary}")
+            print(f"  Disk swap: {format_bytes(zram_st.disk_swap_bytes)}")
+            return 0
+        events = asyncio.run(
+            _collect_job_events(
+                services.power.set_zram_enabled_job(
+                    enabled=(args.action == "enable"),
+                    dry_run=True if args.dry_run else None,
+                )
+            )
+        )
+        payload = _last_payload(events)
+        ok = bool(payload.get("ok", True))
+        if as_json:
+            _print_json({"ok": ok, "status": events[-1].status.value, **payload})
+            return 0 if ok else 1
+        print(events[-2].message if len(events) >= 2 else events[-1].message)
+        return 0 if ok else 1
 
     if args.power_command == "profile":
         events = asyncio.run(
