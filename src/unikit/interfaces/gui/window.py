@@ -540,7 +540,10 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                             self._show_alert(_("UniKit Notice"), err)
                         _drain_queued()
                         return False
-                    on_success(result)
+                    try:
+                        on_success(result)
+                    except Exception as cb_exc:  # noqa: BLE001 — prevent unhandled UI crash
+                        self._show_alert(_("Unexpected UI Error"), str(cb_exc))
                     _drain_queued()
                     return False
 
@@ -1972,14 +1975,18 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 self.gaming_status_label.set_text("\n".join(lines))
 
                 hyb = st.hybrid_gpu
-                self.hybrid_group.set_visible(bool(hyb and hyb.is_hybrid_nvidia))
-                if hyb and hyb.is_hybrid_nvidia:
+                self.hybrid_group.set_visible(bool(hyb and hyb.is_hybrid_laptop))
+                if hyb and hyb.is_hybrid_laptop:
                     self.hybrid_status_label.set_text(
-                        f"PRIME Mode: {hyb.prime_mode} | switcherooctl: {'available' if hyb.switcherooctl_available else 'missing'}\n"
-                        f"iGPU: {hyb.igpu_name} | dGPU: {hyb.dgpu_name}\n"
-                        f"Current Steam GUI Mode: {hyb.steam_gpu_mode}\n"
+                        f"PRIME Mode: {hyb.prime_mode} | "
+                        f"switcherooctl: {'available' if hyb.switcheroo_available else 'missing'}\n"
+                        f"iGPU: {hyb.igpu_model or 'unknown'} | "
+                        f"dGPU: {hyb.dgpu_model or 'unknown'}\n"
+                        f"Current Steam GUI Mode: {hyb.steam_gui_mode}\n"
                         f"Manual OpenGL Launch Option: {STEAM_NVIDIA_LAUNCH_OPTION}"
                     )
+                    if hyb.steam_gui_mode in {"igpu", "nvidia"}:
+                        _set_combo_value(self.hybrid_combo, self._hybrid_vals, hyb.steam_gui_mode)
                 self._show_toast(_("Gaming readiness status updated."))
 
             self._start_worker(
@@ -2927,7 +2934,8 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     self.zt_status_label.set_text(_("No joined ZeroTier networks (or zerotier-cli not installed)."))
                 else:
                     lines = [
-                        f"- {n.network_id} ({n.alias or n.name or 'unnamed'}) | {n.status} | {', '.join(n.assigned_addresses)}"
+                        f"- {n.network_id} ({n.alias or n.name or 'unnamed'}) | "
+                        f"{n.status} | {', '.join(n.assigned_ips) or 'no IP'}"
                         for n in nets
                     ]
                     self.zt_status_label.set_text("\n".join(lines))
@@ -2979,10 +2987,13 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
 
         def _refresh_protonvpn(self) -> None:
             def _done(st: Any) -> None:
+                wg_list = ", ".join(st.wireguard_connections) or "none"
+                ks_list = ", ".join(st.killswitch_interfaces) or "none"
                 self.pv_status_label.set_text(
                     f"Official app: {'installed' if st.official_app_installed else 'not installed'} | "
                     f"nmcli: {'available' if st.nmcli_available else 'missing'}\n"
-                    f"Stuck kill-switch links: {', '.join(st.stuck_killswitch_connections) or 'none'}"
+                    f"WireGuard profiles: {wg_list}\n"
+                    f"Stuck kill-switch links: {ks_list}"
                 )
                 self._show_toast(_("Proton VPN status updated."))
 
@@ -3255,17 +3266,25 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     return
                 if gfile is None or not gfile.get_path():
                     return
-                try:
-                    summary = self.controller.inspect_backup(Path(gfile.get_path()))
+                bundle_path = Path(gfile.get_path())
+
+                def _done(bundle: Any) -> None:
+                    pkg_counts = {k: len(v) for k, v in bundle.packages.items()}
                     self._show_alert(
                         _("Backup Bundle Summary"),
-                        f"Host: {summary.get('hostname', 'unknown')}\n"
-                        f"Created: {summary.get('created_at', 'unknown')}\n"
-                        f"Packages: {summary.get('package_counts', {})}\n"
-                        f"Dotfiles recorded: {summary.get('dotfile_count', 0)}",
+                        f"Host: {bundle.hostname}\n"
+                        f"Created: {bundle.created_at}\n"
+                        f"Packages: {pkg_counts}\n"
+                        f"Dotfiles recorded: {len(bundle.dotfiles)}",
                     )
-                except Exception as exc:  # noqa: BLE001
-                    self._show_alert(_("Inspect Backup Failed"), str(exc))
+
+                self._start_worker(
+                    lambda token, _emit: self.controller.inspect_backup(
+                        bundle_path, token=token
+                    ),
+                    _done,
+                    status_text=_("Inspecting backup bundle..."),
+                )
 
             fd.open(self, None, _on_opened)
 
