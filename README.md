@@ -16,8 +16,14 @@ UniKit brings those everyday essentials together in one native GTK 4 + libadwait
 
 ## Screenshots (Native Ubuntu GNOME — GTK 4 + libadwaita)
 
-### System Health Dashboard, Dual-Boot Recovery & Native Ubuntu Tools
+### System Health Dashboard, Dual-Boot Recovery & Quick Fixes
 ![UniKit Dashboard and System Doctor](docs/screenshots/dashboard.png)
+
+### GPU Drivers, VA-API Hardware Acceleration, Codecs & Clean Mic DSP
+![UniKit GPU, Media and Audio](docs/screenshots/gpu-media.png)
+
+### Ubuntu Gaming Setup (Steam, Lutris, 32-bit Vulkan & GameMode)
+![UniKit Gaming Setup](docs/screenshots/gaming.png)
 
 ## Features
 
