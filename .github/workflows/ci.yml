@@ -64,6 +64,12 @@ jobs:
           cp ../*.deb dist-deb/
           ls -la dist-deb/*.deb
           dpkg-deb --contents dist-deb/*.deb
+          POSTINST_OUT="$(dpkg-deb -I dist-deb/*.deb postinst)"
+          if printf '%s\n' "$POSTINST_OUT" | grep -q "deb-systemd-invoke"; then
+            echo "ERROR: dh_installsystemd injected deb-systemd-invoke into postinst!" >&2
+            printf '%s\n' "$POSTINST_OUT" >&2
+            exit 1
+          fi
 
       - name: Install .deb and run headless GTK 4 + libadwaita GUI smoke test
         run: |

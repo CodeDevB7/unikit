@@ -765,6 +765,13 @@ def test_debian_packaging_ci_and_vm_checklist_consistency() -> None:
     assert "unikit-daemon\\.service" in postinst_text
     assert "systemd-run" in postinst_text
 
+    rules_text = (deb_dir / "rules").read_text(encoding="utf-8")
+    assert "override_dh_installsystemd:" in rules_text
+    assert (
+        "\tdh_installsystemd --no-start --no-stop-on-upgrade --no-restart-after-upgrade"
+        in rules_text
+    )
+
     # Every source file listed in unikit.install must exist in the repository.
     install_lines = [
         line.strip()
