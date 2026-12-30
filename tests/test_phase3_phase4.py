@@ -421,7 +421,8 @@ def test_gui_controller_wizard_state_and_missing_gtk4_fallback(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert len(SIDEBAR_PAGES) == 9
+    assert len(SIDEBAR_PAGES) == 10
+    assert any(page.id == "updates" for page in SIDEBAR_PAGES)
     assert {"apt", "flatpak", "snap", "appimage"} == set(SOURCE_BADGES)
 
     services, audit, _, runner = _make_services(tmp_path)

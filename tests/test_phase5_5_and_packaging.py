@@ -1003,6 +1003,8 @@ def test_gui_window_dataclass_attribute_wiring() -> None:
         "_inspect_backup": {"bundle": "BackupBundle"},
         "_build_settings_page": {"cfg": "UniKitConfig"},
         "_save_settings": {"current": "UniKitConfig"},
+        "_build_updates_page": {"cfg": "UniKitConfig"},
+        "_apply_update_result": {"res": "UpdateCheckResult"},
     }
 
     window_path = REPO_ROOT / "src" / "unikit" / "interfaces" / "gui" / "window.py"
@@ -1028,3 +1030,190 @@ def test_gui_window_dataclass_attribute_wiring() -> None:
     assert not violations, (
         "Broken dataclass field accesses detected in window.py:\n" + "\n".join(violations)
     )
+
+
+def test_update_checker_lts_alignment_cache_offline_and_url_guard(tmp_path: Path) -> None:
+    """Verify LTS-aligned GitHub update checking, 24h caching, offline safety, and URL whitelist."""
+    import urllib.error
+
+    from unikit.core.config import XDGPaths
+    from unikit.core.updater import (
+        GITHUB_RELEASES_PAGE_URL,
+        UpdateChecker,
+        lts_version_for_major,
+        parse_semver,
+        validate_github_url,
+    )
+
+    assert parse_semver("v1.2.3") == (1, 2, 3)
+    assert parse_semver("1.2.3-1") == (1, 2, 3)
+    assert parse_semver("not-a-ver") is None
+    assert lts_version_for_major(1) == "26.04"
+    assert lts_version_for_major(2) == "28.04"
+
+    # Strict URL whitelist blocks arbitrary domains or foreign repos.
+    assert validate_github_url(GITHUB_RELEASES_PAGE_URL) == GITHUB_RELEASES_PAGE_URL
+    with pytest.raises(ValueError):
+        validate_github_url("https://evil.example.com/CodeDevB7/unikit")
+    with pytest.raises(ValueError):
+        validate_github_url("https://github.com/other/repo")
+
+    paths = XDGPaths(
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        cache_dir=tmp_path / "cache",
+        state_dir=tmp_path / "state",
+    )
+    fetch_calls: list[str] = []
+    sample_releases = [
+        {
+            "tag_name": "v2.0.0",
+            "name": "UniKit v2.0.0 (Ubuntu 28.04 LTS)",
+            "html_url": "https://github.com/CodeDevB7/unikit/releases/tag/v2.0.0",
+            "body": "Next LTS series.",
+            "published_at": "2028-04-25T00:00:00Z",
+            "draft": False,
+            "prerelease": False,
+            "assets": [{"name": "unikit_2.0.0-1_all.deb"}],
+        },
+        {
+            "tag_name": "v1.3.0-rc1",
+            "name": "Prerelease",
+            "draft": False,
+            "prerelease": True,
+        },
+        {
+            "tag_name": "v1.2.0",
+            "name": "UniKit v1.2.0 (Ubuntu 26.04 LTS)",
+            "html_url": "https://github.com/CodeDevB7/unikit/releases/tag/v1.2.0",
+            "body": "Added Updates & About tab.",
+            "published_at": "2026-12-30T10:00:00Z",
+            "draft": False,
+            "prerelease": False,
+            "assets": [{"name": "unikit_1.2.0-1_all.deb"}],
+        },
+        {
+            "tag_name": "v1.1.5",
+            "name": "UniKit v1.1.5",
+            "html_url": "https://github.com/CodeDevB7/unikit/releases/tag/v1.1.5",
+            "draft": False,
+            "prerelease": False,
+        },
+    ]
+
+    def _fake_fetch(url: str, _timeout: float) -> list[dict[str, object]]:
+        fetch_calls.append(url)
+        return sample_releases
+
+    checker = UpdateChecker(paths=paths, current_version="1.1.5", fetch_json_fn=_fake_fetch)
+
+    # allow_network=False with empty cache returns clean not_checked without touching network.
+    not_checked = asyncio.run(checker.check_for_updates(force=False, allow_network=False))
+    assert not_checked.status == "not_checked"
+    assert not fetch_calls
+
+    # Live check picks v1.2.0 (same LTS major) and notes v2.0.0 (28.04 LTS) without forcing upgrade.
+    res = asyncio.run(checker.check_for_updates(force=False, allow_network=True))
+    assert res.status == "update_available"
+    assert res.update_available is True
+    assert res.latest_version == "1.2.0"
+    assert res.target_lts == "26.04"
+    assert res.deb_asset_name == "unikit_1.2.0-1_all.deb"
+    assert res.apt_install_command == "sudo apt install ./unikit_1.2.0-1_all.deb"
+    assert res.next_major_version == "2.0.0"
+    assert res.next_major_lts == "28.04"
+    assert res.from_cache is False
+    assert len(fetch_calls) == 1
+
+    # Second check hits 24h cache without making another HTTP call.
+    cached = asyncio.run(checker.check_for_updates(force=False, allow_network=True))
+    assert cached.from_cache is True
+    assert cached.latest_version == "1.2.0"
+    assert len(fetch_calls) == 1
+
+    # Once locally upgraded to v1.2.0, cache automatically re-evaluates to up_to_date!
+    upgraded_checker = UpdateChecker(
+        paths=paths, current_version="1.2.0", fetch_json_fn=_fake_fetch
+    )
+    up_to_date = asyncio.run(upgraded_checker.check_for_updates(force=False, allow_network=True))
+    assert up_to_date.status == "up_to_date"
+    assert up_to_date.update_available is False
+    assert len(fetch_calls) == 1
+
+    # Offline / network failure returns clean status="offline" without raising.
+    def _fail_fetch(_url: str, _timeout: float) -> object:
+        raise urllib.error.URLError("offline")
+
+    offline_checker = UpdateChecker(
+        paths=paths, current_version="1.1.5", fetch_json_fn=_fail_fetch
+    )
+    offline = asyncio.run(offline_checker.check_for_updates(force=True, allow_network=True))
+    assert offline.status == "offline"
+    assert offline.update_available is False
+    assert offline.error is not None
+
+
+def test_cli_and_gui_controller_updates_and_auto_check_setting(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify `unikit update --json`, GuiController update check, and auto_check_updates config."""
+    from unikit.core.config import ConfigManager, XDGPaths
+    from unikit.core.updater import UpdateChecker
+
+    paths = XDGPaths(
+        config_dir=tmp_path / "cfg",
+        data_dir=tmp_path / "data",
+        cache_dir=tmp_path / "cache",
+        state_dir=tmp_path / "state",
+    )
+    engine = UniKitEngine(
+        config=UniKitConfig(),
+        config_manager=ConfigManager(paths=paths),
+        audit_logger=AuditLogger(paths.audit_log_file),
+    )
+    updater = UpdateChecker(
+        paths=paths,
+        current_version="1.1.5",
+        fetch_json_fn=lambda _u, _t: [
+            {
+                "tag_name": "v1.2.0",
+                "name": "UniKit v1.2.0 (Ubuntu 26.04 LTS)",
+                "html_url": "https://github.com/CodeDevB7/unikit/releases/tag/v1.2.0",
+                "body": "Release notes.",
+                "published_at": "2026-12-30T10:00:00Z",
+                "draft": False,
+                "prerelease": False,
+                "assets": [{"name": "unikit_1.2.0-1_all.deb"}],
+            }
+        ],
+    )
+    runner = _FakeRunner()
+    services = CliServices(
+        engine=engine,
+        apps=AppManager(engine=engine, runner=runner, home_dir=tmp_path / "home"),
+        cleaner=SafeCleaner(engine=engine, runner=runner, cache_dir=tmp_path / "clean"),
+        doctor=SystemDoctor(engine=engine, runner=runner, lock_paths=()),
+        updater=updater,
+    )
+
+    assert run_cli(["update", "--json"], services=services) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["ok"] is True
+    assert cli_out["update_available"] is True
+    assert cli_out["latest_version"] == "1.2.0"
+
+    gui = GuiController(services=services)
+    assert gui.get_installed_version() == "1.1.5"
+    res = asyncio.run(gui.check_app_updates(force=False))
+    assert res.update_available is True
+    assert res.from_cache is True
+
+    # Toggle auto_check_updates -> persists cleanly to config.toml!
+    asyncio.run(gui.set_auto_check_updates(False))
+    assert gui.get_config().auto_check_updates is False
+    reloaded = asyncio.run(engine.config_manager.load())
+    assert reloaded.auto_check_updates is False
+
+    with pytest.raises(ValueError):
+        gui.open_external_url("https://example.com/malicious")

@@ -31,6 +31,7 @@ _BOOL_FIELDS: tuple[str, ...] = (
     "auto_backup_before_major_ops",
     "persist_battery_charging_mode",
     "default_dry_run",
+    "auto_check_updates",
 )
 
 
@@ -188,6 +189,7 @@ class UniKitConfig:
     auto_backup_before_major_ops: bool = False
     persist_battery_charging_mode: bool = True
     default_dry_run: bool = False
+    auto_check_updates: bool = True
     audit_log_retention_limit: int = 500
     default_output_format: OutputFormat = OutputFormat.TEXT
     preferred_charging_mode: str | None = None
@@ -203,6 +205,7 @@ class UniKitConfig:
             "auto_backup_before_major_ops": self.auto_backup_before_major_ops,
             "persist_battery_charging_mode": self.persist_battery_charging_mode,
             "default_dry_run": self.default_dry_run,
+            "auto_check_updates": self.auto_check_updates,
             "audit_log_retention_limit": self.audit_log_retention_limit,
             "default_output_format": (
                 self.default_output_format.value

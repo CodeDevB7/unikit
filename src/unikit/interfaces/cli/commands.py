@@ -17,6 +17,7 @@ from unikit.backends.network_dns import ALLOWED_DNS_PRESET_IDS
 from unikit.core.config import load_config
 from unikit.core.engine import UniKitEngine
 from unikit.core.events import ProgressEvent
+from unikit.core.updater import UpdateChecker
 from unikit.modules.apps import (
     AppFilter,
     AppManager,
@@ -58,6 +59,7 @@ class CliServices:
     zerotier: ZeroTierManager | None = None
     protonvpn: ProtonVpnManager | None = None
     virtmanager: VirtManagerController | None = None
+    updater: UpdateChecker | None = None
 
     def __post_init__(self) -> None:
         if self.backup is None:
@@ -82,6 +84,8 @@ class CliServices:
             self.protonvpn = ProtonVpnManager(engine=self.engine)
         if self.virtmanager is None:
             self.virtmanager = VirtManagerController(engine=self.engine)
+        if self.updater is None:
+            self.updater = UpdateChecker()
 
 
 def build_default_services() -> CliServices:
@@ -714,6 +718,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     vm_grp.add_argument("--dry-run", action="store_true")
     vm_grp.add_argument("--json", action="store_true")
+
+    # --- updates ---
+    upd_parser = subparsers.add_parser(
+        "update",
+        help="Check GitHub Releases for UniKit updates matching the current Ubuntu LTS series",
+    )
+    upd_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Bypass the 24-hour local cache and query GitHub Releases immediately",
+    )
+    upd_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output structured JSON",
+    )
 
     # --- interactive ---
     subparsers.add_parser("tui", help="Launch the interactive terminal interface (Textual)")
@@ -1880,6 +1900,35 @@ def _handle_integrations(args: argparse.Namespace, services: CliServices) -> int
     return 0
 
 
+def _handle_update(args: argparse.Namespace, services: CliServices) -> int:
+    assert services.updater is not None
+    as_json = bool(getattr(args, "json", False))
+    result = asyncio.run(
+        services.updater.check_for_updates(force=bool(getattr(args, "force", False)))
+    )
+    if as_json:
+        _print_json(
+            {
+                "ok": result.status != "offline",
+                **asdict(result),
+                "update_available": result.update_available,
+                "apt_install_command": result.apt_install_command,
+            }
+        )
+        return 0
+    print(f"UniKit v{result.current_version} (Ubuntu {result.target_lts} LTS series)")
+    print(f"Status: {result.summary}")
+    if result.update_available:
+        print(f"Release page: {result.release_url}")
+        print(f"Install after download: {result.apt_install_command}")
+    if result.next_major_version and result.next_major_lts:
+        print(
+            f"Note: v{result.next_major_version} for Ubuntu {result.next_major_lts} LTS "
+            "is also available on GitHub Releases."
+        )
+    return 0
+
+
 def run_cli(
     argv: list[str] | None = None,
     *,
@@ -1919,6 +1968,8 @@ def run_cli(
             return _handle_integrations(args, active_services)
         if args.command == "backup":
             return _handle_backup(args, active_services)
+        if args.command == "update":
+            return _handle_update(args, active_services)
     except Exception as exc:  # noqa: BLE001 — surface clean CLI error instead of raw traceback
         return _print_error(str(exc), as_json=as_json)
 

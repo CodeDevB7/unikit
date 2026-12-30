@@ -15,6 +15,13 @@ from typing import Any
 
 from unikit.core.config import OutputFormat, UniKitConfig
 from unikit.core.events import CancellationToken, ProgressEvent
+from unikit.core.updater import (
+    GITHUB_ISSUES_URL,
+    GITHUB_RELEASES_PAGE_URL,
+    GITHUB_REPO_URL,
+    lts_version_for_major,
+    parse_semver,
+)
 from unikit.interfaces.cli.commands import format_bytes
 from unikit.interfaces.gui.controller import (
     SIDEBAR_PAGES,
@@ -152,6 +159,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self._last_waydroid_status: Any = None
             self._last_snapshot_readiness: Any = None
             self._last_virtmanager_status: Any = None
+            self._last_update_result: Any = None
+            self._startup_update_source_id: int | None = None
+            self._updating_auto_check_ui: bool = False
 
             self.connect("close-request", self._on_close_request)
 
@@ -272,15 +282,45 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             self.page_stack.add_named(self._build_integrations_page(), "integrations")
             self.page_stack.add_named(self._build_backup_page(), "backup")
             self.page_stack.add_named(self._build_settings_page(), "settings")
+            self.page_stack.add_named(self._build_updates_page(), "updates")
 
             content_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             content_vbox.append(self.progress_bar_box)
             content_vbox.append(self.page_stack)
             content_toolbar.set_content(content_vbox)
+
+            # Bottom-right version bar (clickable -> jumps to Updates & About).
+            version_footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            version_footer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+            version_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            version_bar.set_margin_top(4)
+            version_bar.set_margin_bottom(4)
+            version_bar.set_margin_start(12)
+            version_bar.set_margin_end(12)
+            version_spacer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            version_spacer.set_hexpand(True)
+            version_bar.append(version_spacer)
+
+            installed_ver = self.controller.get_installed_version()
+            self.status_version_btn = Gtk.Button(label=f"v{installed_ver}")
+            self.status_version_btn.add_css_class("flat")
+            self.status_version_btn.add_css_class("caption")
+            self.status_version_btn.set_valign(Gtk.Align.CENTER)
+            self.status_version_btn.set_tooltip_text(
+                _("UniKit version — click to open Updates & About")
+            )
+            self.status_version_btn.connect("clicked", lambda _b: self.select_page("updates"))
+            version_bar.append(self.status_version_btn)
+            version_footer.append(version_bar)
+            content_toolbar.add_bottom_bar(version_footer)
+
             self.split_view.set_content(Adw.NavigationPage.new(content_toolbar, _("UniKit")))
 
             self.select_page("dashboard")
             GLib.idle_add(self._maybe_initial_load)
+            self._startup_update_source_id = GLib.timeout_add(
+                1500, self._start_silent_startup_update_check
+            )
 
         # --- Lifecycle & Async Worker ---
 
@@ -364,6 +404,9 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             if self._pulse_source_id is not None:
                 GLib.source_remove(self._pulse_source_id)
                 self._pulse_source_id = None
+            if self._startup_update_source_id is not None:
+                GLib.source_remove(self._startup_update_source_id)
+                self._startup_update_source_id = None
             return False
 
         def _on_sidebar_selected(self, _box: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
@@ -385,6 +428,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 "power": self._refresh_power,
                 "integrations": self._refresh_current_integ_tab,
                 "backup": self._detect_snapshots,
+                "updates": self._refresh_updates_page,
             }
             loader = auto_loaders.get(page_id)
             if loader is not None:
@@ -3358,6 +3402,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 auto_backup_before_major_ops=False,
                 persist_battery_charging_mode=current.persist_battery_charging_mode,
                 default_dry_run=self.set_dry_run.get_active(),
+                auto_check_updates=current.auto_check_updates,
                 audit_log_retention_limit=current.audit_log_retention_limit,
                 default_output_format=OutputFormat(fmt_raw),
                 preferred_charging_mode=current.preferred_charging_mode,
@@ -3371,5 +3416,249 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 lambda events: self._report_job_result(events, _("Preferences saved.")),
                 status_text=_("Saving preferences..."),
             )
+
+        # =====================================================================
+        # Page 10: Updates & About
+        # =====================================================================
+
+        def _build_updates_page(self) -> Gtk.Widget:
+            page = Adw.PreferencesPage()
+            cfg = self.controller.get_config()
+            installed_ver = self.controller.get_installed_version()
+            parsed = parse_semver(installed_ver) or (1, 0, 0)
+            target_lts = lts_version_for_major(parsed[0])
+
+            upd_group = Adw.PreferencesGroup(title=_esc(_("App Version & GitHub Updates")))
+            self.updates_status_label = _make_info_card(
+                _(
+                    "Installed version: v{ver}\n"
+                    "Release series: v{major}.x.x (Ubuntu {lts} LTS — GNOME)\n"
+                    "Status: Not checked yet — click 'Check for Updates Now'."
+                ).format(ver=installed_ver, major=parsed[0], lts=target_lts)
+            )
+            upd_group.add(self.updates_status_label)
+
+            self.updates_auto_check_switch = Adw.SwitchRow(
+                title=_("Automatically check GitHub Releases on startup"),
+                subtitle=_("Read-only check at most once per 24 hours; silent when offline."),
+                use_markup=False,
+            )
+            self._updating_auto_check_ui = True
+            self.updates_auto_check_switch.set_active(bool(cfg.auto_check_updates))
+            self._updating_auto_check_ui = False
+            self.updates_auto_check_switch.connect(
+                "notify::active", self._on_auto_check_updates_toggled
+            )
+            upd_group.add(self.updates_auto_check_switch)
+
+            self.updates_check_btn = _make_button(_("Check for Updates Now"), suggested=True)
+            self.updates_check_btn.connect(
+                "clicked",
+                lambda _b: self._check_updates_interactive(force=True, allow_network=True),
+            )
+            self.updates_open_release_btn = _make_button(_("Open Release Page"))
+            self.updates_open_release_btn.connect(
+                "clicked", lambda _b: self._open_latest_release_url()
+            )
+            self.updates_copy_apt_btn = _make_button(_("Copy APT Install Command"))
+            self.updates_copy_apt_btn.connect(
+                "clicked", lambda _b: self._copy_update_apt_command()
+            )
+            upd_group.add(
+                _make_button_box(
+                    [
+                        self.updates_check_btn,
+                        self.updates_open_release_btn,
+                        self.updates_copy_apt_btn,
+                    ]
+                )
+            )
+            page.add(upd_group)
+
+            notes_group = Adw.PreferencesGroup(title=_("Latest Release Notes"))
+            self.updates_notes_view = Gtk.TextView()
+            self.updates_notes_view.set_editable(False)
+            self.updates_notes_view.set_cursor_visible(False)
+            self.updates_notes_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            self.updates_notes_view.set_top_margin(10)
+            self.updates_notes_view.set_bottom_margin(10)
+            self.updates_notes_view.set_left_margin(12)
+            self.updates_notes_view.set_right_margin(12)
+            self.updates_notes_view.get_buffer().set_text(
+                _("Click 'Check for Updates Now' to view the latest GitHub release notes.")
+            )
+            notes_scroll = Gtk.ScrolledWindow()
+            notes_scroll.set_min_content_height(170)
+            notes_scroll.set_vexpand(True)
+            notes_scroll.add_css_class("card")
+            notes_scroll.set_child(self.updates_notes_view)
+            notes_group.add(notes_scroll)
+            page.add(notes_group)
+
+            about_group = Adw.PreferencesGroup(title=_("About UniKit"))
+            about_card = _make_info_card(
+                _(
+                    "UniKit v{ver} — Native Ubuntu GNOME System Management Suite\n"
+                    "Target series: v{major}.x.x -> Ubuntu {lts} LTS (GTK 4 + libadwaita)\n"
+                    "License: GPL-3.0-or-later  •  Source: {repo}"
+                ).format(ver=installed_ver, major=parsed[0], lts=target_lts, repo=GITHUB_REPO_URL)
+            )
+            about_group.add(about_card)
+            repo_btn = _make_button(_("GitHub Repository"))
+            repo_btn.connect("clicked", lambda _b: self._open_github_link(GITHUB_REPO_URL))
+            releases_btn = _make_button(_("All Releases"))
+            releases_btn.connect(
+                "clicked", lambda _b: self._open_github_link(GITHUB_RELEASES_PAGE_URL)
+            )
+            issues_btn = _make_button(_("Report a Bug"))
+            issues_btn.connect("clicked", lambda _b: self._open_github_link(GITHUB_ISSUES_URL))
+            about_group.add(_make_button_box([repo_btn, releases_btn, issues_btn]))
+            page.add(about_group)
+            return page
+
+        def _apply_update_result(self, res: Any) -> None:
+            self._last_update_result = res
+            lines = [
+                f"Installed version: v{res.current_version}",
+                f"Release series: v{res.current_major}.x.x (Ubuntu {res.target_lts} LTS — GNOME)",
+                f"Status: {res.summary}",
+            ]
+            if res.checked_at:
+                source_tag = "cached" if res.from_cache else "live"
+                lines.append(f"Last checked: {res.checked_at} ({source_tag})")
+            if res.update_available:
+                lines.append(f"Install after download: {res.apt_install_command}")
+            if res.next_major_version and res.next_major_lts:
+                lines.append(
+                    f"Next LTS series available: v{res.next_major_version} "
+                    f"(Ubuntu {res.next_major_lts} LTS) — stay on v{res.current_major}.x.x "
+                    f"while running Ubuntu {res.target_lts} LTS."
+                )
+            self.updates_status_label.set_text("\n".join(lines))
+
+            if res.update_available and res.latest_version:
+                self.status_version_btn.set_label(
+                    _("Update available: v{}").format(res.latest_version)
+                )
+                self.status_version_btn.remove_css_class("flat")
+                self.status_version_btn.add_css_class("suggested-action")
+                self.status_version_btn.add_css_class("pill")
+                self.status_version_btn.set_tooltip_text(
+                    _("New release v{} available — click to open Updates & About").format(
+                        res.latest_version
+                    )
+                )
+            else:
+                self.status_version_btn.set_label(f"v{res.current_version}")
+                self.status_version_btn.remove_css_class("suggested-action")
+                self.status_version_btn.remove_css_class("pill")
+                self.status_version_btn.add_css_class("flat")
+                self.status_version_btn.set_tooltip_text(
+                    _("UniKit version — click to open Updates & About")
+                )
+
+            if res.release_notes or res.release_title:
+                header = res.release_title or f"UniKit v{res.latest_version or res.current_version}"
+                pub = f"Published: {res.published_at}\n" if res.published_at else ""
+                body = res.release_notes or _("No release notes provided for this tag.")
+                self.updates_notes_view.get_buffer().set_text(f"{header}\n{pub}\n{body}")
+            elif res.status == "offline":
+                self.updates_notes_view.get_buffer().set_text(
+                    _(
+                        "Unable to reach GitHub Releases right now (offline or rate-limited).\n"
+                        "You can retry anytime by clicking 'Check for Updates Now'."
+                    )
+                )
+
+        def _start_silent_startup_update_check(self) -> bool:
+            self._startup_update_source_id = None
+            if self._closing or not self.controller.get_config().auto_check_updates:
+                return False
+
+            def _bg_thread() -> None:
+                try:
+                    res = asyncio.run(
+                        self.controller.check_app_updates(force=False, allow_network=True)
+                    )
+                except Exception:  # noqa: BLE001 — startup check must remain silent offline
+                    return
+
+                def _on_main() -> bool:
+                    if not self._closing:
+                        self._apply_update_result(res)
+                    return False
+
+                GLib.idle_add(_on_main)
+
+            threading.Thread(target=_bg_thread, daemon=True).start()
+            return False
+
+        def _refresh_updates_page(self) -> None:
+            allow_net = self.controller.get_config().auto_check_updates
+            if (
+                self._last_update_result is not None
+                and self._last_update_result.status != "not_checked"
+            ):
+                self._apply_update_result(self._last_update_result)
+                return
+            self._check_updates_interactive(force=False, allow_network=allow_net)
+
+        def _check_updates_interactive(
+            self,
+            *,
+            force: bool = True,
+            allow_network: bool = True,
+        ) -> None:
+            def _done(res: Any) -> None:
+                self._apply_update_result(res)
+                self._set_status(res.summary)
+
+            self._start_worker(
+                lambda token, _emit: self.controller.check_app_updates(
+                    force=force, allow_network=allow_network, token=token
+                ),
+                _done,
+                status_text=_("Checking GitHub Releases for UniKit updates..."),
+            )
+
+        def _on_auto_check_updates_toggled(self, row: Adw.SwitchRow, _pspec: Any) -> None:
+            if self._updating_auto_check_ui or self._closing:
+                return
+            enabled = bool(row.get_active())
+            self._start_worker(
+                lambda token, _emit: self.controller.set_auto_check_updates(enabled, token=token),
+                lambda _events: self._show_toast(
+                    _("Automatic GitHub update check enabled (once per 24h).")
+                    if enabled
+                    else _("Automatic GitHub update check disabled.")
+                ),
+                status_text=_("Saving update preference..."),
+            )
+
+        def _open_github_link(self, url: str) -> None:
+            try:
+                opened = self.controller.open_external_url(url)
+                self._show_toast(_("Opened {}").format(opened))
+            except (OSError, ValueError) as exc:
+                self._show_alert(_("Open Link"), str(exc))
+
+        def _open_latest_release_url(self) -> None:
+            url = (
+                self._last_update_result.release_url
+                if self._last_update_result is not None
+                else GITHUB_RELEASES_PAGE_URL
+            )
+            self._open_github_link(url)
+
+        def _copy_update_apt_command(self) -> None:
+            cmd = (
+                self._last_update_result.apt_install_command
+                if self._last_update_result is not None
+                else f"sudo apt install ./unikit_{self.controller.get_installed_version()}-1_all.deb"
+            )
+            clipboard = self.get_clipboard()
+            if clipboard is not None:
+                clipboard.set(cmd)
+            self._show_toast(_("Copied: {}").format(cmd))
 
     return UniKitMainWindow(controller, application)

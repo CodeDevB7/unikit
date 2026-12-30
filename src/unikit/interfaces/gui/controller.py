@@ -15,6 +15,11 @@ from unikit.backends.network_dns import DnsStatus
 from unikit.backends.power_lenovo import PowerStatus
 from unikit.core.config import UniKitConfig
 from unikit.core.events import CancellationToken, ProgressEvent
+from unikit.core.updater import (
+    UpdateCheckResult,
+    get_installed_version,
+    validate_github_url,
+)
 from unikit.interfaces.cli.commands import CliServices, build_default_services
 from unikit.modules.apps import (
     AppFilter,
@@ -57,6 +62,7 @@ SIDEBAR_PAGES: tuple[SidebarItem, ...] = (
     SidebarItem("integrations", "Integrations & DNS", "network-workgroup-symbolic", True),
     SidebarItem("backup", "Backup & Restore", "drive-harddisk-symbolic", True),
     SidebarItem("settings", "Settings", "emblem-system-symbolic", True),
+    SidebarItem("updates", "Updates & About", "software-update-available-symbolic", True),
 )
 
 SOURCE_BADGES: dict[str, str] = {
@@ -1140,3 +1146,60 @@ class GuiController:
         assert self.services.virtmanager is not None
         stream = self.services.virtmanager.fix_user_groups_job(dry_run=dry_run, token=token)
         return await self._consume(stream, on_event=on_event)
+
+    def get_installed_version(self) -> str:
+        """Return the installed UniKit semantic version string."""
+        if self.services.updater is not None:
+            return self.services.updater.current_version
+        return get_installed_version()
+
+    async def check_app_updates(
+        self,
+        *,
+        force: bool = False,
+        allow_network: bool = True,
+        token: CancellationToken | None = None,
+    ) -> UpdateCheckResult:
+        """Check GitHub Releases for updates matching the current Ubuntu LTS major series."""
+        assert self.services.updater is not None
+        return await self.services.updater.check_for_updates(
+            force=force,
+            allow_network=allow_network,
+            token=token,
+        )
+
+    async def set_auto_check_updates(
+        self,
+        enabled: bool,
+        *,
+        token: CancellationToken | None = None,
+    ) -> list[ProgressEvent]:
+        """Persist the auto_check_updates preference atomically to XDG config."""
+        current = self.get_config()
+        updated = UniKitConfig(
+            schema_version=current.schema_version,
+            trash_first_deep_clean=current.trash_first_deep_clean,
+            enable_browser_cache_clean=current.enable_browser_cache_clean,
+            auto_backup_before_major_ops=current.auto_backup_before_major_ops,
+            persist_battery_charging_mode=current.persist_battery_charging_mode,
+            default_dry_run=current.default_dry_run,
+            auto_check_updates=bool(enabled),
+            audit_log_retention_limit=current.audit_log_retention_limit,
+            default_output_format=current.default_output_format,
+            preferred_charging_mode=current.preferred_charging_mode,
+            preferred_performance_profile=current.preferred_performance_profile,
+            custom_backup_dir=current.custom_backup_dir,
+        )
+        return await self.save_config(updated, token=token)
+
+    def open_external_url(self, url: str) -> str:
+        """Open a strictly validated UniKit GitHub HTTPS URL in the user's browser."""
+        safe_url = validate_github_url(url)
+        opener = shutil.which("xdg-open") or shutil.which("gio")
+        if opener is None:
+            raise FileNotFoundError(
+                "Neither 'xdg-open' nor 'gio' was found to open the browser."
+            )
+        argv = [opener, "open", safe_url] if Path(opener).name == "gio" else [opener, safe_url]
+        subprocess.Popen(argv, start_new_session=True)
+        return safe_url
