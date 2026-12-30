@@ -297,10 +297,10 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
         def _on_global_dry_run_toggled(self, _btn: Gtk.CheckButton) -> None:
             if self._is_dry_run():
                 self.global_dry_run_hint.set_text(_("Preview only — uncheck to apply changes"))
-                self._show_toast(_("Dry-Run Mode enabled — actions will preview only."))
+                self._set_status(_("Dry-Run Mode enabled — actions will preview only."))
             else:
                 self.global_dry_run_hint.set_text(_("Live mode — changes will be applied"))
-                self._show_toast(_("Live Mode enabled — actions will apply real changes."))
+                self._set_status(_("Live Mode enabled — actions will apply real changes."))
 
         def _maybe_initial_load(self) -> bool:
             if not self._closing and "dashboard" not in self._loaded_pages:
@@ -391,11 +391,18 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 self._loaded_pages.add(page_id)
                 self._trigger_auto_refresh(loader)
 
+        def _set_status(self, message: str) -> None:
+            if self._closing:
+                return
+            self.header_title.set_subtitle(message)
+
         def _show_toast(self, message: str) -> None:
             if self._closing:
                 return
+            if hasattr(self.toast_overlay, "dismiss_all"):
+                self.toast_overlay.dismiss_all()
             toast = Adw.Toast.new(message)
-            toast.set_timeout(4)
+            toast.set_timeout(2)
             self.toast_overlay.add_toast(toast)
             self.header_title.set_subtitle(message)
 
@@ -536,7 +543,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         if cancelled:
                             self._show_toast(err)
                         else:
-                            self._show_toast(err)
+                            self._set_status(err)
                             self._show_alert(_("UniKit Notice"), err)
                         _drain_queued()
                         return False
@@ -562,11 +569,14 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             msg = events[-2].message if len(events) >= 2 else (events[-1].message if events else fallback)
             payload = next((ev.payload for ev in reversed(events) if ev.payload), {})
             ok = bool(payload.get("ok", True))
-            self._show_toast(msg)
             if not ok:
+                self._set_status(msg)
                 self._show_alert(_("Action Failed"), msg)
             elif show_dialog:
+                self._set_status(msg)
                 self._show_alert(_("Completed"), msg)
+            else:
+                self._show_toast(msg)
             if refresh_cb is not None:
                 refresh_cb()
 
@@ -668,7 +678,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     available = bool(tools.get(tid, False))
                     btn.set_sensitive(available)
                     btn.set_tooltip_text("" if available else _("Not installed on this system"))
-                self._show_toast(
+                self._set_status(
                     _("Overall system health: {}").format(report.overall_status.value.upper())
                 )
 
@@ -905,7 +915,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     if hide_system
                     else _('Loaded {} application(s).').format(len(apps))
                 )
-                self._show_toast(note)
+                self._set_status(note)
 
             self._start_worker(
                 lambda token, _emit: self.controller.list_apps(
@@ -1273,7 +1283,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 for w in snap.warnings:
                     snap_lines.append(f"! {w}")
                 self.snap_status_label.set_text("\n".join(snap_lines))
-                self._show_toast(_("Package sources status updated."))
+                self._set_status(_("Package sources status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_package_sources(token=token),
@@ -1354,7 +1364,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     _("Flathub remote: {}").format(_("configured") if flathub_ready else _("missing"))
                 )
                 self.browser_install_status_label.set_text("\n".join(lines))
-                self._show_toast(_("Browser status updated."))
+                self._set_status(_("Browser status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_browsers_install_status(token=token),
@@ -1481,7 +1491,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 self.cleaner_stage_label.set_text(
                     _('Stage 2 of 3: Preview {} item(s) ({} reclaimable)').format(len(candidates), format_bytes(total))
                 )
-                self._show_toast(_('Found {} cleanable item(s).').format(len(candidates)))
+                self._set_status(_('Found {} cleanable item(s).').format(len(candidates)))
 
             self._start_worker(
                 lambda token, _emit: self.controller.scan_cleaner(
@@ -1740,7 +1750,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         bool(mic.config_present or mic.node_active)
                     )
 
-                self._show_toast(_("GPU and VA-API diagnostics updated."))
+                self._set_status(_("GPU and VA-API diagnostics updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_gpu_media(token=token),
@@ -1987,7 +1997,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     )
                     if hyb.steam_gui_mode in {"igpu", "nvidia"}:
                         _set_combo_value(self.hybrid_combo, self._hybrid_vals, hyb.steam_gui_mode)
-                self._show_toast(_("Gaming readiness status updated."))
+                self._set_status(_("Gaming readiness status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_gaming_status(token=token),
@@ -2233,7 +2243,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         self._battery_mode_vals,
                         st.current_charging_mode.value,
                     )
-                self._show_toast(_("Power and battery status updated."))
+                self._set_status(_("Power and battery status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_power(token=token),
@@ -2522,7 +2532,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     f"Active preset: {st.active_preset}\n{st.summary}"
                 )
                 _set_combo_value(self.dns_combo, self._dns_vals, st.active_preset)
-                self._show_toast(_("DNS status updated."))
+                self._set_status(_("DNS status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_dns_status(token=token),
@@ -2632,7 +2642,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
             )
             _set_combo_value(self.wd_gpu_combo, self._wd_gpu_vals, target_gpu_mode)
 
-            self._show_toast(_("Waydroid status updated."))
+            self._set_status(_("Waydroid status updated."))
 
         def _handle_waydroid_btn(self, action: str) -> None:
             dry_run = self._is_dry_run()
@@ -2939,7 +2949,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                         for n in nets
                     ]
                     self.zt_status_label.set_text("\n".join(lines))
-                self._show_toast(_("ZeroTier networks updated."))
+                self._set_status(_("ZeroTier networks updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.list_zerotier_networks(token=token),
@@ -2995,7 +3005,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     f"WireGuard profiles: {wg_list}\n"
                     f"Stuck kill-switch links: {ks_list}"
                 )
-                self._show_toast(_("Proton VPN status updated."))
+                self._set_status(_("Proton VPN status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_protonvpn_status(token=token),
@@ -3061,7 +3071,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                     if (st.virt_manager_installed and st.libvirt_daemon_installed)
                     else _("Install Virt-Manager & KVM Stack")
                 )
-                self._show_toast(_("Virt-Manager KVM status updated."))
+                self._set_status(_("Virt-Manager KVM status updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_virtmanager_status(token=token),
@@ -3177,7 +3187,7 @@ def create_main_window(controller: GuiController, *, application: Any = None) ->
                 for w in readiness.warnings:
                     lines.append(f"! {w}")
                 self.backup_snap_label.set_text("\n".join(lines))
-                self._show_toast(_("Snapshot readiness updated."))
+                self._set_status(_("Snapshot readiness updated."))
 
             self._start_worker(
                 lambda token, _emit: self.controller.load_snapshot_readiness(token=token),
