@@ -4573,9 +4573,10 @@ def build_default_daemon_handlers(
             install_argv = with_apt_lock_timeout(
                 ["/usr/bin/apt-get", "-y", "install", "--", str(deb_path)]
             )
+            self_update_env = {**NONINTERACTIVE_ENV, "UNIKIT_SELF_UPDATE": "1"}
             inst_res = await cmd.run(
                 install_argv,
-                env=NONINTERACTIVE_ENV,
+                env=self_update_env,
                 timeout_seconds=300.0,
             )
             if inst_res.returncode != 0:

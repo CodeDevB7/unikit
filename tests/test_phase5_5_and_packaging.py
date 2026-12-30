@@ -759,6 +759,12 @@ def test_debian_packaging_ci_and_vm_checklist_consistency() -> None:
     for exec_file in ("rules", "postinst", "postrm"):
         assert os.access(deb_dir / exec_file, os.X_OK), f"{exec_file} must be executable"
 
+    postinst_text = (deb_dir / "postinst").read_text(encoding="utf-8")
+    assert "UNIKIT_SELF_UPDATE" in postinst_text
+    assert "/proc/self/cgroup" in postinst_text
+    assert "unikit-daemon\\.service" in postinst_text
+    assert "systemd-run" in postinst_text
+
     # Every source file listed in unikit.install must exist in the repository.
     install_lines = [
         line.strip()
@@ -1304,6 +1310,7 @@ def test_daemon_self_update_sha256_lts_guard_and_temp_cleanup(tmp_path: Path) ->
 
     observed_deb_paths: list[Path] = []
     apt_calls: list[tuple[str, ...]] = []
+    apt_envs: list[dict[str, str] | None] = []
     pkg_field_value = {"Package": "unikit", "Architecture": "all"}
     sums_override: dict[str, bytes] = {"sums": good_sums}
 
@@ -1324,6 +1331,7 @@ def test_daemon_self_update_sha256_lts_guard_and_temp_cleanup(tmp_path: Path) ->
                 assert deb_p.is_file()
                 observed_deb_paths.append(deb_p)
                 apt_calls.append(cmd)
+                apt_envs.append(dict(env) if env is not None else None)
                 return CommandResult(0, "Setting up unikit (1.2.1-1) ...\n", "")
             return CommandResult(0, "", "")
 
@@ -1388,10 +1396,30 @@ def test_daemon_self_update_sha256_lts_guard_and_temp_cleanup(tmp_path: Path) ->
     assert ok_res.details["cleaned_temp"] is True
     assert ok_res.details["restart_required"] is True
     assert len(apt_calls) == 1
+    assert apt_envs[-1] is not None and apt_envs[-1].get("UNIKIT_SELF_UPDATE") == "1"
     assert observed_deb_paths
     for temp_deb in observed_deb_paths:
         assert not temp_deb.exists(), "Downloaded .deb must be deleted after install!"
         assert not temp_deb.parent.exists(), "Temp update directory must be deleted after install!"
+
+    # 6. Verify DBusDaemonServer reload helper triggers ONLY on live successful SelfUpdateApp.
+    from types import SimpleNamespace
+
+    from unikit.daemon.service import DBusDaemonServer
+
+    assert (
+        DBusDaemonServer._should_reload_after_self_update(SimpleNamespace(body=[ok_res.to_json()]))
+        is True
+    )
+    dry_res = asyncio.run(service.self_update_app(":1.99", "1.2.1", dry_run=True))
+    assert (
+        DBusDaemonServer._should_reload_after_self_update(SimpleNamespace(body=[dry_res.to_json()]))
+        is False
+    )
+    assert (
+        DBusDaemonServer._should_reload_after_self_update(SimpleNamespace(body=[blocked.to_json()]))
+        is False
+    )
 
 
 def test_zram_backend_and_daemon_handlers(tmp_path: Path) -> None:

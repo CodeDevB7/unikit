@@ -803,6 +803,35 @@ class DBusDaemonServer:
                 await send_result
         except Exception:
             logger.exception("Failed to send D-Bus reply for %s.%s", msg.interface, msg.member)
+        else:
+            if msg.member == "SelfUpdateApp" and self._should_reload_after_self_update(reply):
+                loop = asyncio.get_running_loop()
+                loop.call_later(1.0, self._disconnect_for_reload)
+
+    @staticmethod
+    def _should_reload_after_self_update(reply: Any) -> bool:
+        """Return True iff `reply` is a successful live SelfUpdateApp return payload."""
+        body = getattr(reply, "body", None) or []
+        if not body or not isinstance(body[0], str):
+            return False
+        try:
+            payload = json.loads(body[0])
+        except (TypeError, ValueError):
+            return False
+        return (
+            isinstance(payload, dict)
+            and payload.get("ok") is True
+            and payload.get("dry_run") is False
+            and isinstance(payload.get("details"), dict)
+            and payload["details"].get("restart_required") is True
+        )
+
+    def _disconnect_for_reload(self) -> None:
+        """Gracefully exit the daemon after replying so the next call loads the new version."""
+        logger.info("Exiting UniKit daemon cleanly after SelfUpdateApp to load upgraded code.")
+        disconnect = getattr(self.bus, "disconnect", None)
+        if callable(disconnect):
+            disconnect()
 
     @staticmethod
     def _method_return(msg: Any, signature: str = "", body: list[Any] | None = None) -> Any:

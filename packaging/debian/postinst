@@ -11,7 +11,22 @@ if [ "$1" = "configure" ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl reload dbus.service >/dev/null 2>&1 || true
-        systemctl try-restart unikit-daemon.service >/dev/null 2>&1 || true
+        if [ -n "${UNIKIT_SELF_UPDATE:-}" ]; then
+            # Invoked by UniKit's 1-click SelfUpdateApp: the daemon exits cleanly
+            # right after returning its D-Bus reply so dpkg finishes without SIGTERM.
+            true
+        elif grep -q "unikit-daemon\.service" /proc/self/cgroup 2>/dev/null; then
+            # Running inside unikit-daemon.service (e.g. upgrading from an older
+            # daemon or running dpkg --configure -a): never restart synchronously
+            # inside our own cgroup; schedule a detached delayed restart instead.
+            SYSTEMCTL_BIN="$(command -v systemctl || echo /usr/bin/systemctl)"
+            if command -v systemd-run >/dev/null 2>&1; then
+                systemd-run --no-block --quiet --collect --on-active=4s \
+                    "$SYSTEMCTL_BIN" try-restart unikit-daemon.service >/dev/null 2>&1 || true
+            fi
+        else
+            systemctl try-restart unikit-daemon.service >/dev/null 2>&1 || true
+        fi
         if [ -f /etc/systemd/resolved.conf.d/99-unikit-dns.conf ]; then
             systemctl restart systemd-resolved >/dev/null 2>&1 || true
         fi
