@@ -10,9 +10,14 @@
 
 ## Why UniKit?
 
-I built UniKit as a longtime Windows user transitioning to Linux (Ubuntu Desktop / GNOME). Moving to Linux is exciting, but everyday tasks that Windows users take for granted — like managing apps across multiple formats, setting up NVIDIA/VA-API video acceleration, gaming dependencies, or Lenovo battery conservation mode — are often scattered across terminal commands and forum guides.
+I built UniKit as a longtime Windows user transitioning to Linux. Moving to Linux is exciting, but everyday tasks that Windows users take for granted — like managing apps across multiple formats, setting up NVIDIA/VA-API video acceleration, fixing muffled built-in laptop mics, configuring gaming dependencies, or toggling Lenovo battery conservation mode — are often scattered across terminal commands and forum guides.
 
-UniKit bridges that gap in one native GTK 4 + libadwaita app: it makes day-to-day Linux maintenance approachable without taking control away from the user, running the GUI as root, or replacing GNOME's built-in tools.
+UniKit brings those everyday essentials together in one native GTK 4 + libadwaita app, keeping Linux approachable without taking control away from you, running the GUI as root, or replacing GNOME's built-in tools.
+
+## Screenshots (Native Ubuntu GNOME — GTK 4 + libadwaita)
+
+### System Health Dashboard, Dual-Boot Recovery & Native Ubuntu Tools
+![UniKit Dashboard and System Doctor](docs/screenshots/dashboard.png)
 
 ## Features
 
